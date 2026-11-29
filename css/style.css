@@ -463,3 +463,7 @@ textarea.tapedit { cursor: pointer; }
 .msg .tools.locked { pointer-events: none; opacity: .45; }
 /* 生成中は、中身の最後に空きを足す（padding にすると欄そのものが伸びて入力欄を押し出すため、疑似要素で足す） */
 #messages.generating::after { content: ''; display: block; height: 70vh; }
+.connstatus { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, var(--bg)); font-size: 13px; line-height: 1.6; }
+.connstatus strong { display: block; font-size: 13px; color: var(--accent); }
+.connstatus .url { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--sub); overflow-wrap: anywhere; margin-top: 4px; }
+.connstatus .warn { color: var(--danger); margin-top: 4px; }

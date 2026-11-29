@@ -69,6 +69,7 @@ async function fail(resp) {
 const LOG_MAX = 80;
 const LOG_KEY = 'sousaku:netlog';
 let currentPurpose = '';
+let currentConnName = '';
 export function readNetLog() {
   try { return JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { return []; }
 }
@@ -86,7 +87,8 @@ async function post(url, headers, body, signal) {
   const text = JSON.stringify(body);
   const u = new URL(url);
   const entry = {
-    at: Date.now(), purpose: currentPurpose || '返事',
+    at: Date.now(), purpose: currentPurpose || '返事', conn: currentConnName,
+    project: /projects\/([\w.-]+)\//.exec(u.pathname)?.[1] || '',
     host: u.host.replace('generativelanguage.googleapis.com', 'AI Studio').replace(/aiplatform(\.\w+\.rep)?\.googleapis\.com|[\w-]+-aiplatform\.googleapis\.com/, (h) => `Vertex ${/locations\/([\w-]+)/.exec(u.pathname)?.[1] || '（既定）'}`),
     model: body.model || /models\/([\w.-]+):/.exec(u.pathname)?.[1] || '',
     kb: Math.round(text.length / 1024),
@@ -123,15 +125,28 @@ const BLOCK_REASONS = {
   OTHER: '不明な理由で止められました',
 };
 
-// Vertex の呼び先。リージョンを指定しなければ、プロジェクトの既定の場所で動く短い形を使う。
-// 新しいモデルは global（や us / eu）にしかないことがあるので、プロジェクトとリージョンを指定できるようにする。
-function vertexUrl(conn, model) {
+// APIキーの目印（キーそのものではない短い番号）。プロジェクトが「どのキーで分かったものか」を覚えておくのに使う。
+export function keyTag(key) {
+  let h = 2166136261;
+  for (const ch of String(key || '').trim()) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(16);
+}
+
+// 今のキーで使ってよいプロジェクト。別のキーのときに覚えたものは使わない（別アカウントへ送ってしまうため）。
+export function projectFor(conn) {
+  const p = (conn.project || '').trim();
+  return p && conn.projectFor === keyTag(conn.apiKey) ? p : '';
+}
+
+// Vertex の呼び先。
+// ・リージョンを指定しない：プロジェクトを入れない短い形（キーの持ち主のプロジェクトの既定の場所で動く）
+// ・リージョンを指定する：projects/プロジェクト/locations/リージョン の形。プロジェクトがまだ分からないときは短い形で一度呼び、
+//   「モデルが見つからない」エラー文に出るプロジェクト番号を覚えて、指定のリージョンでやり直す
+export function vertexUrl(conn, model) {
+  const short = `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:streamGenerateContent?alt=sse`;
   const loc = (conn.location || '').trim();
-  if (!loc) return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:streamGenerateContent?alt=sse`;
-  const project = (conn.project || '').trim();
-  // プロジェクトがまだ分からないときは、短い形で一度呼ぶ。モデルが無ければエラー文にプロジェクト番号が出るので、
-  // アプリ側がそれを覚えて、指定のリージョンでやり直す。
-  if (!project) return `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:streamGenerateContent?alt=sse`;
+  const project = projectFor(conn);
+  if (!loc || !project) return short;
   const host = loc === 'global' ? 'aiplatform.googleapis.com' : loc === 'us' ? 'aiplatform.us.rep.googleapis.com' : loc === 'eu' ? 'aiplatform.eu.rep.googleapis.com' : `${loc}-aiplatform.googleapis.com`;
   return `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(loc)}/publishers/google/models/${model}:streamGenerateContent?alt=sse`;
 }
@@ -249,6 +264,7 @@ export function streamChat(conn, req) {
   }
   req = { ...req, messages: merged };
   currentPurpose = req.purpose || '';
+  currentConnName = conn.name || '';
   if (conn.type === 'dummy') return dummy(conn, req);
   if (!conn.apiKey?.trim()) throw new Error('APIキーが入力されていません。歯車のマークの設定 →「接続先」で入力してください。');
   if (!conn.model?.trim()) throw new Error('モデル名が入力されていません。歯車のマークの設定 →「接続先」で入力してください。');

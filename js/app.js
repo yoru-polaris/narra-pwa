@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog } from './api.js';
+import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 
@@ -63,7 +63,7 @@ const S = {
   settings: { connections: [], activeConnId: null, showImages: true, lastPromptId: null, lastChatId: null, lastCharIds: [],
     summary: { connId: '', model: '', auto: false, threshold: 40, keep: 10 },
     ui: { theme: 'auto', fontSize: '16', enterSend: false, autoScroll: true, followStream: false, showTimer: true, skipDeleteConfirm: false,
-      kbGap: 'auto', retries: '2', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
+      kbGap: 'auto', retries: '3', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
   prompts: [],
   chars: [],
   chats: [],
@@ -379,7 +379,7 @@ function openNetLog() {
       h('span', { class: 'when', text: `${day(e.at)} ${tm(e.at)}` }),
       h('span', { class: 'st', text: String(e.status) }),
       h('span', { class: 'what', text: `${e.purpose}・${e.model}` }),
-      h('span', { class: 'where', text: `${e.host}・${e.kb}KB・${(e.ms / 1000).toFixed(1)}秒` })))),
+      h('span', { class: 'where', text: `${e.conn ? `${e.conn}・` : ''}${e.host}${e.project ? `・プロジェクト ${e.project}` : ''}・${e.kb}KB・${(e.ms / 1000).toFixed(1)}秒` })))),
     !list.length && h('p', { class: 'hint', text: 'まだ記録がありません。' }),
     h('div', { class: 'btnrow' }, h('button', { text: '記録を消す', onclick: () => { clearNetLog(); openNetLog(); } })),
   );
@@ -1051,7 +1051,7 @@ async function generate(parentId, opts = {}) {
       // 混雑（429）・サーバー側のエラー（5xx）・通信の失敗は、返事がまだ1文字も来ていなければ、少し待ってやり直す
       if (!got && e.retryable && attempt < tries) {
         // 待ち時間は少しずつ延ばし、ばらつきも入れる（みんなが同じ瞬間にやり直して、また混むのを避ける）
-        const wait = ([4, 10, 20, 40, 60][attempt] || 60) + Math.round(Math.random() * 3);
+        const wait = ([3, 6, 10, 20, 30][attempt] || 30) + Math.round(Math.random() * 2);
         m.thought = '';
         S.retryNote = `混んでいるようです。${wait}秒後にやり直します（${attempt + 1}/${tries}）`;
         paint();
@@ -1074,8 +1074,10 @@ async function generate(parentId, opts = {}) {
         attempt = -1;   // 予備のモデルでも、やり直しの回数は最初から数える
         continue;
       }
-      if (e.vertexProject && conn && !conn.project) {
+      if (e.vertexProject && conn && !projectFor(conn)) {
         conn.project = e.vertexProject;
+        conn.projectFor = keyTag(conn.apiKey);
+        conn.projectSrc = 'auto';
         saveSettings();
         if (conn.location && !got) continue;   // プロジェクトが分かったので、選んだリージョンでやり直す
       }
@@ -1685,8 +1687,10 @@ function connCard(c) {
         msg = text ? `【成功】つながりました\n返事: ${text}` : '【注意】つながりましたが、返事が空でした。';
         break;
       } catch (e) {
-        if (e.vertexProject && !c.project) {
+        if (e.vertexProject && !projectFor(c)) {
           c.project = e.vertexProject;
+          c.projectFor = keyTag(c.apiKey);
+          c.projectSrc = 'auto';
           learned = true;
           saveSettings();
           if (c.location && attempt === 0) continue;   // 番号が分かったので、選んだリージョンでもう一度
@@ -1704,7 +1708,7 @@ function connCard(c) {
     h('summary', { text: `${c.name || '（名前なし）'}${isActive ? '　✔ 使用中' : ''}` }),
     field('名前', bound(c, 'name', () => { saveSettings(); card.querySelector('summary').textContent = `${c.name || '（名前なし）'}${isActive ? '　✔ 使用中' : ''}`; }, { type: 'text' })),
     field('種類', select(c, 'type', CONN_TYPES, saveSettings, again)),
-    !isDummy && field('APIキー', bound(c, 'apiKey', saveSettings, { type: 'password', autocomplete: 'off' }), 'この端末の中だけに保存されます。'),
+    !isDummy && field('APIキー', bound(c, 'apiKey', () => { if (c.project && c.projectFor !== keyTag(c.apiKey)) { c.project = ''; c.projectFor = ''; c.projectSrc = ''; const pi = card.querySelector('.projinput'); if (pi) pi.value = ''; } saveSettings(); }, { type: 'password', autocomplete: 'off' }), 'この端末の中だけに保存されます。'),
     !isDummy && !isGemini && field('接続先URL', bound(c, 'baseUrl', saveSettings, { type: 'text', placeholder: DEFAULT_BASE_URL, inputMode: 'url' }), '空欄ならOpenRouterにつなぎます。'),
     !isDummy && h('div', { class: 'f' }, 'モデル（タップで選ぶ。チャット画面上部のモデル名からも切り替えられます）', modelEditor(c, null, again)),
     !isDummy && field('温度（空欄＝おまかせ）', bound(c, 'temperature', saveSettings, { type: 'number', step: '0.1', min: '0', max: '2', inputMode: 'decimal' }), 'Gemini 4 など新しいモデルは温度に対応していません。空欄のままにしてください。古いモデルでは、高いほど自由な文章、低いほど安定した文章になります。'),
@@ -1720,11 +1724,17 @@ function connCard(c) {
       field('ダミーUserプロンプト', bound(c, 'tailUser', saveSettings, { placeholder: '例: 上記の続きを、設定を守って書いてください。' }, 'textarea')),
       field('ダミーModelプロンプト（返事の書き出し）', bound(c, 'tailModel', saveSettings, { placeholder: '例: 承知しました。続きを書きます。' }, 'textarea'), 'モデルによっては対応しておらず、エラーになることがあります。'),
       h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.tailJoin, onchange: (e) => { c.tailJoin = e.target.checked; saveSettings(); } }), 'ダミーModelの文章を返事の先頭につなげて表示する')),
-c.type === 'vertex' && h('details', { class: 'sub', open: !!c.location },
+c.type === 'vertex' && h('div', { class: 'connstatus' },
+      h('strong', { text: '今の送り先' }),
+      h('div', { text: `プロジェクト：${projectFor(c) ? `${projectFor(c)}（${c.projectSrc === 'auto' ? 'エラー文から自動' : '手入力'}）` : 'なし（キーの持ち主のプロジェクト）'}` }),
+      h('div', { text: `リージョン：${c.location ? (projectFor(c) ? c.location : `${c.location}（プロジェクトが分かるまでは、キーのプロジェクトの既定の場所）`) : '指定なし（キーのプロジェクトの既定の場所）'}` }),
+      h('div', { class: 'url', text: vertexUrl(c, c.model || 'モデル名').replace('?alt=sse', '') }),
+      c.project && !projectFor(c) && h('div', { class: 'warn', text: `※プロジェクト欄の「${c.project}」は、前のAPIキーのときに入ったものなので使っていません。` })),
+    c.type === 'vertex' && h('details', { class: 'sub', open: !!c.location },
       h('summary', { text: `リージョン（場所）${c.location ? `：${c.location}` : ''}` }),
       h('div', { class: 'hint', text: '新しいモデル（gemini-4-carbon など）は、global にしかないことがあります。「見つからない」エラーが出たら global にしてください。指定しない場合は、プロジェクトの既定の場所で動きます。' }),
       field('リージョン', select(c, 'location', [['', '指定しない（プロジェクトの既定）'], ['global', 'global（おすすめ）'], ['us', 'us（米国）'], ['eu', 'eu（欧州）'], ['asia-northeast1', 'asia-northeast1（東京）'], ['asia-southeast1', 'asia-southeast1（シンガポール）'], ['us-central1', 'us-central1（米国中部）']], saveSettings, again)),
-      field('プロジェクト（番号またはID）', bound(c, 'project', saveSettings, { type: 'text', placeholder: '例: 123456789012', autocapitalize: 'off', autocorrect: 'off', inputMode: 'text' }), '空のままでも、最初に呼んだときに自動で入ります。入らないときは、Google Cloud の画面にあるプロジェクト番号を入れてください。')),
+      field('プロジェクト（番号またはID）', bound(c, 'project', () => { c.projectFor = c.project.trim() ? keyTag(c.apiKey) : ''; c.projectSrc = c.project.trim() ? 'manual' : ''; saveSettings(); }, { class: 'projinput', type: 'text', placeholder: '例: 123456789012', autocapitalize: 'off', autocorrect: 'off', inputMode: 'text' }), '空のままでも、最初に呼んだときに自動で入ります。入らないときは、Google Cloud の画面にあるプロジェクト番号を入れてください。')),
 !isDummy && field('混んでいるときの予備のモデル', select(c, 'fallbackModel', [['', '使わない'], ...c.models.map((name) => [name, name])], saveSettings), '自動のやり直しでも「混雑（429）」が続いたとき、このモデルで返事をもらいます。返事の下に、予備で返事したことが表示されます。'),
     isGemini && field('安全フィルター', select(c, 'safety', { default: '指定しない（標準）', BLOCK_ONLY_HIGH: '弱め', BLOCK_NONE: 'ブロックしない' }, saveSettings)),
     h('div', { class: 'btnrow' },
@@ -2206,6 +2216,7 @@ async function loadAll() {
   const uiDefaults = S.settings.ui;
   Object.assign(S.settings, settings);
   S.settings.ui = { ...uiDefaults, ...settings?.ui };
+  if (!S.settings.ui.retriesV3) { if (S.settings.ui.retries === '2') S.settings.ui.retries = '3'; S.settings.ui.retriesV3 = true; }
   if (!S.settings.ui.toolStyle) S.settings.ui.toolStyle = S.settings.ui.toolColors === false ? 'plain' : 'theme';
   if (S.settings.lastHeroId === undefined) {
     const isHero = (id) => chars.find((c) => c.id === id)?.type === 'hero';
