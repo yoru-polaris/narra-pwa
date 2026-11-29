@@ -460,3 +460,6 @@ textarea.tapedit { cursor: pointer; }
 .msg .tools .brname.has { font-weight: 700; color: var(--accent); }
 .treerow .t.named { font-weight: 700; color: var(--accent); }
 .treerow .iconbtn { min-width: 36px; padding: 4px; }
+.msg .tools.locked { pointer-events: none; opacity: .45; }
+/* 生成中は、中身の最後に空きを足す（padding にすると欄そのものが伸びて入力欄を押し出すため、疑似要素で足す） */
+#messages.generating::after { content: ''; display: block; height: 70vh; }

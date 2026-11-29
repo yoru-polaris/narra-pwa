@@ -62,7 +62,7 @@ function icon(name) {
 const S = {
   settings: { connections: [], activeConnId: null, showImages: true, lastPromptId: null, lastChatId: null, lastCharIds: [],
     summary: { connId: '', model: '', auto: false, threshold: 40, keep: 10 },
-    ui: { theme: 'auto', fontSize: '16', enterSend: false, autoScroll: true, showTimer: true, skipDeleteConfirm: false,
+    ui: { theme: 'auto', fontSize: '16', enterSend: false, autoScroll: true, followStream: false, showTimer: true, skipDeleteConfirm: false,
       kbGap: 'auto', retries: '2', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
   prompts: [],
   chars: [],
@@ -474,11 +474,12 @@ function messageEl(m, index) {
   }
   el.append(bubble);
 
-  if (!S.busy && (ui.toolsMode !== 'tap' || m.id === S.chat.leafId || S.toolsFor === m.id)) {
+  // 生成中もボタンの場所は残す（消すと上の中身が縮んで、読んでいる位置がずれるため）。書いている途中の返事だけは出さない
+  if (!(S.busy && m.id === S.chat.leafId) && (ui.toolsMode !== 'tap' || m.id === S.chat.leafId || S.toolsFor === m.id)) {
     const sibs = childrenOf(m.parentId);
     const idx = sibs.indexOf(m);
     const style = ui.toolStyle === 'color' ? 'colored' : ui.toolStyle === 'plain' ? '' : 'themed';
-    const tools = h('div', { class: `tools ${style}` });
+    const tools = h('div', { class: `tools ${style} ${S.busy ? 'locked' : ''}` });
     if (sibs.length > 1) {
       tools.append(
         h('button', { text: '◀', disabled: idx === 0, 'aria-label': '前の枝', onclick: () => switchBranch(sibs[idx - 1]) }),
@@ -998,8 +999,18 @@ async function generate(parentId, opts = {}) {
   S.editing = null;
   S.busy = true;
   S.abort = new AbortController();
+  // 返事の書き始めの位置を決めたら、あとは画面を動かさない（文字が増えても上へ押し上げない）。
+  // 下に余白を足しておき、返事が短いあいだも、置いた位置が押し戻されないようにする。
+  const box0 = $('#messages');
   render();
-  scrollBottom();
+  box0.classList.add('generating');
+  const newEl = box0.querySelector(`[data-id="${m.id}"]`);
+  const parEl = parentId && box0.querySelector(`[data-id="${parentId}"]`);
+  const top0 = box0.getBoundingClientRect().top;
+  const vh0 = box0.clientHeight;
+  if (parEl && parEl.offsetHeight < vh0 * 0.6) box0.scrollTop += parEl.getBoundingClientRect().top - top0 - 14;   // 自分の発言を画面の上に
+  else if (newEl) box0.scrollTop += newEl.getBoundingClientRect().top - top0 - vh0 * 0.3;                       // 長い発言の続きなら、返事の頭を上寄りに
+  updateBar();
 
   const box = $('#messages');
   const body = box.querySelector(`[data-id="${m.id}"] .body`);
@@ -1017,7 +1028,7 @@ async function generate(parentId, opts = {}) {
       const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
       body.textContent = got || m.text ? m.text : waiting();
       updateBar();
-      if (stick && ui.autoScroll) scrollBottom();
+      if (stick && ui.followStream) scrollBottom();
     });
   };
 
@@ -1084,7 +1095,7 @@ async function generate(parentId, opts = {}) {
     if (!S.error && !S.abort.signal.aborted) S.error = m.notice || '返事が空でした。もう一度試してください。';
     if (S.error) S.retryLast = () => generate(parentId, opts);
   }
-  if (S.chat === chat) { await saveChat(); render(); } else { await db.put('chats', chat); }
+  if (S.chat === chat) { await saveChat(); keepReadingPosition(() => { $('#messages').classList.remove('generating'); render(); }); } else { $('#messages').classList.remove('generating'); await db.put('chats', chat); }
   if (got && S.chat === chat && S.settings.summary.auto) {
     const p = pathTo(chat.leafId);
     if (p.length - summaryCut(chat, p) > Number(S.settings.summary.threshold || 40)) summarize(false);
@@ -1111,7 +1122,7 @@ async function send() {
   resizeInput();
   saveDraft();
   await Promise.all([db.put('messages', m), saveChat()]);
-  generate(m.id);
+  generate(m.id, { fromSend: true });
 }
 
 async function switchBranch(target) {
@@ -2125,7 +2136,7 @@ function renderSettings() {
         field('キーボードが出ているときの、入力欄の下の余白', select(ui, 'kbGap', [['auto', '自動'], ['0', 'なし'], ['40', '小'], ['72', '中'], ['100', '大'], ['130', '特大']], save), '入力欄の下や送信ボタンがキーボードに隠れるときは大きく、入力欄とキーボードの間が空きすぎるときは小さくしてください。'),
         check('scrollbar', '右端にスクロールバーを表示する', '指でつまんで動かすと、長い会話をすばやく移動できます。'),
         field('「続き」ボタンでAIに送る指示', bound(ui, 'continueText', save, { type: 'text' }), '最後の返事の下の「続き」を押すと、この文章をこっそり送って続きを書かせます。画面には残りません。'),
-        check('autoScroll', '返事が届いている間、自動で下へスクロールする'),
+        check('followStream', '返事が届いている間、文字に合わせて画面を下へ送る', 'オフ（おすすめ）なら、自分の発言を画面の上に置いて、返事はその下に伸びていきます。読んでいる途中で画面が動きません。'),
         check('showTimer', '返事を待っている間、秒数を表示する'),
         check('enterSend', 'Enterキーで送信する', 'オンにすると、iPhoneのキーボードでは「改行」キーで送信されます（改行できなくなります）。外付けキーボードやPC向けです。Shift+Enterで改行できます。'),
         check('skipDeleteConfirm', 'メッセージ削除のときに確認しない'),
@@ -2274,8 +2285,11 @@ function keepReadingPosition(change) {
   const top = box.getBoundingClientRect().top;
   const anchor = [...box.querySelectorAll('.msg')].find((el) => el.getBoundingClientRect().bottom > top + 4);
   const offset = anchor ? anchor.getBoundingClientRect().top - top : 0;
+  const id = anchor?.dataset.id;
   change();
-  if (anchor) box.scrollTop += anchor.getBoundingClientRect().top - box.getBoundingClientRect().top - offset;
+  // 描き直しで部品が作り直されていたら、同じメッセージを番号で探し直す
+  const now = anchor?.isConnected ? anchor : id && box.querySelector(`.msg[data-id="${id}"]`);
+  if (now) box.scrollTop += now.getBoundingClientRect().top - box.getBoundingClientRect().top - offset;
   updateBar();
 }
 function setReading(on) {
