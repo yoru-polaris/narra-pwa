@@ -268,5 +268,25 @@ export function streamChat(conn, req) {
   if (conn.type === 'dummy') return dummy(conn, req);
   if (!conn.apiKey?.trim()) throw new Error('APIキーが入力されていません。歯車のマークの設定 →「接続先」で入力してください。');
   if (!conn.model?.trim()) throw new Error('モデル名が入力されていません。歯車のマークの設定 →「接続先」で入力してください。');
-  return conn.type === 'openai' ? openai(conn, req) : gemini(conn, req);
+  if (conn.type === 'openai') return openai(conn, req);
+  return conn.type === 'vertex' ? vertexLearning(conn, req) : gemini(conn, req);
+}
+
+// Vertex でリージョンを指定しているのにプロジェクトがまだ分からないとき：
+// 「モデルが見つからない」エラーの文面からプロジェクト番号を拾い、指定のリージョンでもう一度送る。
+// どの機能（返事・要約・翻訳・スマホ・AI整理・接続テスト）から呼んでも同じように働く。
+let projectLearned = null;
+export function onProjectLearned(fn) { projectLearned = fn; }
+async function* vertexLearning(conn, req) {
+  let got = false;
+  try {
+    for await (const ev of gemini(conn, req)) { if (ev.text || ev.thought) got = true; yield ev; }
+  } catch (e) {
+    if (got || !e.vertexProject || !(conn.location || '').trim() || projectFor(conn)) throw e;
+    conn.project = e.vertexProject;
+    conn.projectFor = keyTag(conn.apiKey);
+    conn.projectSrc = 'auto';
+    projectLearned?.(conn);
+    yield* gemini(conn, req);
+  }
 }

@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl } from './api.js';
+import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 
@@ -1679,6 +1679,7 @@ function connCard(c) {
     let text = '';
     let msg = '';
     let learned = false;
+    const projBefore = projectFor(c);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         for await (const ev of streamChat(c, { purpose: '接続テスト', system: '', messages: [{ role: 'user', text: 'こんにちは。ひとことで返事をしてください。' }] })) {
@@ -1700,7 +1701,7 @@ function connCard(c) {
       }
     }
     testResults.set(c.id, msg);
-    if (learned) renderSettings();   // 自動で入ったプロジェクト番号を画面にも出す（結果は描き直した画面に引き継ぐ）
+    if (learned || projectFor(c) !== projBefore) renderSettings();   // 自動で入ったプロジェクト番号を画面にも出す（結果は描き直した画面に引き継ぐ）
     else { result.textContent = msg; btn.disabled = false; }
   };
 
@@ -2375,5 +2376,13 @@ if (window.visualViewport) {
 
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+// 通信の途中で覚えたプロジェクト番号を、設定の接続先にも保存する（要約・翻訳などは接続先の写しで送るため）
+onProjectLearned((used) => {
+  const real = S.settings.connections.find((c) => c.id === used.id);
+  if (!real || keyTag(real.apiKey) !== used.projectFor) return;
+  Object.assign(real, { project: used.project, projectFor: used.projectFor, projectSrc: used.projectSrc });
+  saveSettings();
+});
+
 const phone = initPhone({ $, h, icon, ICONS, S, db, streamChat, uid, pathTo, chatChars, heroOf, buildSystem, summaryCut, apiMessage, activeConn, modelLabel, show, closePanels, toast, stamp });
 loadAll().catch(showFatal);
