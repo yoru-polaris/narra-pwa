@@ -153,7 +153,7 @@ export function initPhone(x) {
   function openPeekSheet() {
     $('#sheetTitle').textContent = 'スマホをのぞく';
     const chat = S.chat;
-    const cast = x.chatChars(chat).filter((c) => (c.type || 'char') === 'char');
+    const cast = x.chatChars(chat).filter((c) => c.type !== 'world' && c.type !== 'doc');
     const body = $('#sheetBody');
     if (job) {
       body.replaceChildren(

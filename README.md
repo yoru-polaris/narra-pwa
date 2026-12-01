@@ -69,7 +69,7 @@ iPhone の Safari でホーム画面に追加して使う、**自分専用**の�
 
 ### 主なフィールド
 
-**チャット**：`title` `promptId` `heroId`（主人公カードの id／`'custom'`／`null`） `heroCustom`（この話だけの主人公） `charIds`（登場人物・世界設定・資料のカード） `note`（今回の話） `summary`（あらすじ：`text` と `uptoId`） `summaryOn` `peeks`（スマホをのぞいた記録） `pinned` `leafId` `deletedAt`（ゴミ箱） `createdAt` `updatedAt`
+**チャット**：`kind`（`story`／`group`／`consult`。なければ `story`） `parentChatId`（相談スレッドの元の話） `charNotes`（この話での人物の変化：カード id → 文章） `guests`（別の話を経た状態で呼んだ人物：`cardId` `from` `label` `story`） `refs`（読ませるほかの話） `title` `promptId` `heroId`（主人公カードの id／`'custom'`／`null`） `heroCustom`（この話だけの主人公） `charIds`（登場人物・世界設定・資料のカード） `note`（今回の話） `summary`（あらすじ：`text` と `uptoId`） `summaryOn` `peeks`（スマホをのぞいた記録） `pinned` `leafId` `deletedAt`（ゴミ箱） `createdAt` `updatedAt`
 
 **メッセージ**：`chatId` `parentId` `role`（`user`／`assistant`） `text` `thought`（思考） `thoughtJa`（その訳） `files`（添付）／`filesRef`（添付を持つ別メッセージの id） `side`（番外） `label`（枝の名前） `collapsed` `usage`（トークン数） `model` `modelId` `notice` `loaded`（読み込んだ詳細） `deletedAt` `trashGroup`
 
@@ -84,13 +84,14 @@ iPhone の Safari でホーム画面に追加して使う、**自分専用**の�
 
 システムプロンプトは次の順に組み立てます。
 
-1. プロンプト
+1. プロンプト（相談では相談の決まりを先頭に、グループ会話ではグループ会話の決まりを後ろに自動で足す。`guide.js` の `GUIDE_PROMPTS`）
 2. 世界設定（基本は毎回、詳細はキーワードが直近4件に出たとき）
-3. 主人公
-4. 登場人物（核は毎回、詳細は名前かキーワードが出たとき。`alwaysDetail` なら毎回）
+3. 主人公（相談では送らない）
+4. 登場人物（核は毎回、詳細は名前かキーワードが出たとき。`alwaysDetail` なら毎回）。カードの `growth`（どの話でも）と、チャットの `charNotes`（この話での変化）を重ねる。`guests` は、元の話の `charNotes` を重ねる
 5. 資料（毎回まるごと）
-6. 今回の話
-7. これまでのあらすじ（要約を使う場合）
+6. ほかの話（`refs` と、`guests` の「元の話のあらすじも読ませる」。`refsFor()`）
+7. 今回の話（グループ会話では「場の状況」、相談では「相談の前提」）
+8. これまでのあらすじ（要約を使う場合）
 
 そのあと `fillNames()` で `User` `{{user}}` `{{char}}` を名前に置き換えます。
 
@@ -102,6 +103,9 @@ iPhone の Safari でホーム画面に追加して使う、**自分専用**の�
 - **Vertex のリージョン**：接続先にリージョン（`global` など）を指定できる。プロジェクト番号が空なら、一度短い形の URL（プロジェクトを含まない）で呼び、「モデルが見つからない」エラー文から番号を拾って指定のリージョンでやり直す（`vertexUrl()`）。覚えたプロジェクトは、そのときの API キーの目印（`projectFor`：キーのハッシュ）と組にして保存し、キーが変わったら使わない（`projectFor()`）。別アカウントのプロジェクトへ送ってしまうのを防ぐため。
 - **ゴミ箱**：削除は `deletedAt` を付けるだけ。30 日後に起動時に完全削除（`purgeTrash()`）。完全削除するメッセージの添付を他の枝が参照していれば、添付をそちらへ移す（`eraseMessages()`）。
 - **書き出し・読み込み**：書き出しはチャット・メッセージ・プロンプト・カード・差し込み・設定（API キー以外）を1つの JSON に。巨大な文字列を作らないよう小分けにして `File` にする。読み込みは同じ id を `savedAt` で比べ、新しいほうを残す（`mergeInto()`）。
+- **チャットの種類**：作るときに物語・グループ会話・相談から選ぶ（`KINDS`）。種類で「この話の設定」の並びと、AIへの決まりが変わる。グループ会話と相談では、主人公カードも参加者（`charIds`）に入れられる。
+- **この話での変化**：「キャラの変化を記録する」は、ふつうはチャットの `charNotes` に書く（カードは汚さない）。どの話でも使う変化にしたいときだけカードの `growth` に書き足す。
+- **相談スレッド**：`parentChatId` を持つ相談チャット。元の話を `refs` で読み、人物は `guests`（`from` が元の話）で持つ。一覧には出さず、元の話のメニューから開く。
 - **番外**：日記・掲示板などの出力。会話の木の中に `side: true` で置くが、AI に送る履歴・コピー・要約からは除く。
 - **スマホをのぞく**：会話とは別に1回だけ送り、JSON（`responseMimeType: application/json`）で中身を作らせて描画する。JSON 指定に非対応なら指定なしでやり直す。
 

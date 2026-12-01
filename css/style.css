@@ -481,3 +481,17 @@ textarea.tapedit { cursor: pointer; }
 #btnReadExit { background: var(--head); }
 #btnReadExit { background: color-mix(in srgb, var(--head) 82%, transparent); }
 #edFoot { padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+
+/* チャットの種類・別の話から呼んだ人物 */
+.kindseg { display: flex; gap: 6px; margin: 6px 0 2px; }
+.kindseg button { flex: 1; padding: 8px 0; border-radius: 10px; font-size: 14px; }
+.kindseg button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
+.subacts { display: flex; gap: 6px; padding: 0 0 6px 34px; }
+.subacts button { font-size: 13px; padding: 3px 12px; border-radius: 999px; }
+.guestrow { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; margin: 8px 0; }
+.guestrow .withic { display: flex; align-items: center; gap: 8px; } .guestrow .t { flex: 1; font-weight: 700; }
+.guestrow .f { margin-top: 6px; }
+details.more { margin-top: 14px; } details.more > summary { font-size: 15px; font-weight: 700; color: var(--accent); padding: 6px 0; }
+.threadbar { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; padding: 8px 12px; border-radius: 12px; font-size: 13px; background: var(--panel); border: 1px solid var(--line); }
+.threadbar span { flex: 1; } .threadbar button { font-size: 13px; padding: 3px 12px; border-radius: 999px; flex: none; }
+.kindrow .plain { display: block; text-align: left; padding: 12px 4px; } .kindrow strong { display: block; font-size: 16px; } .kindrow small { color: var(--sub); font-size: 13px; line-height: 1.5; }
