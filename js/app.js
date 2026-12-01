@@ -1851,9 +1851,35 @@ function select(obj, key, options, save, after) {
 const testResults = new Map();   // 接続テストの結果（画面を描き直しても残す）
 
 // 伏せ字の辞書
+// 伏せ字を通信側に渡す（全体スイッチがオフなら空にする）
+const applyMasks = () => setMasks(S.settings.masksOn === false ? [] : S.settings.masks || []);
+
+// 「元の言葉 → 置き換える言葉」を1行ずつ。→ / -> / => / , / タブ のどれで区切ってもよい
+function parseMaskLines(text) {
+  return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const m = /^(.+?)\s*(?:→|->|=>|⇒|,|，|\t)\s*(.+)$/.exec(line);
+    return m && { from: m[1].trim(), to: m[2].trim() };
+  }).filter((x) => x && x.from && x.to && x.from !== x.to);
+}
+
 function maskCard() {
   const list = (S.settings.masks ||= []);
-  const save = () => { setMasks(list); saveSettings(); };
+  const save = () => { applyMasks(); saveSettings(); };
+  const allOn = S.settings.masksOn !== false;
+  const bulk = h('textarea', { rows: 4, placeholder: '山田太郎 → 佐藤（仮名）\n株式会社ほげ → A社\n（1行に1組。→ の代わりに , やタブでも区切れます）' });
+  const addBulk = () => {
+    const pairs = parseMaskLines(bulk.value);
+    if (!pairs.length) { toast('登録できる行がありませんでした（「元の言葉 → 置き換える言葉」の形で書いてください）'); return; }
+    let added = 0, updated = 0;
+    for (const p of pairs) {
+      const cur = list.find((x) => x.from.trim() === p.from);
+      if (cur) { cur.to = p.to; cur.on = true; updated++; } else { list.push({ id: uid(), from: p.from, to: p.to, on: true }); added++; }
+    }
+    S.openCard = 'masks';
+    save();
+    renderSettings();
+    toast(`${added}件追加${updated ? `・${updated}件更新` : ''}しました`);
+  };
   const tryIn = h('textarea', { placeholder: '試しに文章を入れると、AIに送られる形が下に出ます。', rows: 2 });
   const tryOut = h('div', { class: 'result' });
   tryIn.addEventListener('input', () => { tryOut.textContent = tryIn.value ? `送られる文章：\n${maskText(tryIn.value)}` : ''; });
@@ -1867,7 +1893,12 @@ function maskCard() {
     h('summary', { text: `伏せ字（送る前に置き換える言葉）${list.filter((x) => x.on !== false && x.from && x.to).length ? `・${list.filter((x) => x.on !== false && x.from && x.to).length}件` : ''}` }),
     h('p', { class: 'hint', text: '実名・顧客名・社内用語など、AIのサーバーには送りたくない言葉を登録します。送る直前だけ「置き換える言葉」に差し替え、返ってきた文章は画面に出す前に元の言葉へ戻します。画面・保存・書き出しは元の言葉のままです。すべての接続先と、要約・翻訳・スマホなどにも効きます。' }),
     h('p', { class: 'hint', text: '置き換える言葉は「佐藤（仮名）」「A社」のような、自然な仮の名前がおすすめです。AIがそのまま使ってくれるので、正しく元に戻りやすくなります。普段の文章に出てくる言葉（「さん」「会社」など）は選ばないでください。画像の中の文字は置き換えません。' }),
+    h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: allOn, onchange: (e) => { S.settings.masksOn = e.target.checked; save(); renderSettings(); } }), allOn ? '伏せ字を使う（オン）' : '伏せ字を使う（今はすべてオフ。登録はそのまま残っています）'),
     ...list.map(row),
+    h('div', { class: 'btnrow' },
+      list.length > 0 && h('button', { text: 'すべてオン', onclick: () => { list.forEach((x) => { x.on = true; }); save(); renderSettings(); } }),
+      list.length > 0 && h('button', { text: 'すべてオフ', onclick: () => { list.forEach((x) => { x.on = false; }); save(); renderSettings(); } })),
+    h('div', { class: 'f' }, 'まとめて追加', bulk, h('div', { class: 'btnrow' }, h('button', { text: 'まとめて追加する', onclick: addBulk }))),
     h('div', { class: 'btnrow' }, h('button', { text: '＋ 言葉を追加', onclick: () => { list.push({ id: uid(), from: '', to: '', on: true }); S.openCard = 'masks'; save(); renderSettings(); } })),
     list.length > 0 && h('div', { class: 'f' }, '試してみる', tryIn, tryOut));
 }
@@ -2146,7 +2177,7 @@ async function exportData() {
   // 設定も入れる（APIキーは入れない）
   const settings = {
     connections: S.settings.connections.map(({ apiKey, ...rest }) => rest),
-    activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary,
+    activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary, masks: S.settings.masks, masksOn: S.settings.masksOn,
     showImages: S.settings.showImages, bg: bg instanceof Blob ? await toDataUrl(bg) : null,
   };
   // 巨大な1本の文字列を作るとメモリ不足で失敗しやすいので、1件ずつ小分けにしてファイルにする
@@ -2217,6 +2248,7 @@ async function importData(file) {
       if (st.activeConnId) S.settings.activeConnId = st.activeConnId;
       for (const k of ['ui', 'summary']) if (st[k]) S.settings[k] = { ...S.settings[k], ...st[k] };
       if (st.showImages != null) S.settings.showImages = st.showImages;
+      if (Array.isArray(st.masks)) { S.settings.masks = st.masks; S.settings.masksOn = st.masksOn; applyMasks(); }
       if (st.bg) await db.kvSet('bg', await (await fetch(st.bg)).blob());
       await saveSettings();
     }
@@ -2426,7 +2458,7 @@ async function loadAll() {
   Object.assign(S.settings, settings);
   S.settings.ui = { ...uiDefaults, ...settings?.ui };
   S.settings.masks ||= [];
-  setMasks(S.settings.masks);
+  applyMasks();
   if (!S.settings.ui.retriesV3) { if (S.settings.ui.retries === '2') S.settings.ui.retries = '3'; S.settings.ui.retriesV3 = true; }
   if (!S.settings.ui.toolStyle) S.settings.ui.toolStyle = S.settings.ui.toolColors === false ? 'plain' : 'theme';
   if (S.settings.lastHeroId === undefined) {

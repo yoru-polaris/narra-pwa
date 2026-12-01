@@ -260,17 +260,17 @@ export function setMasks(list) {
   maskPairs = (list || []).filter((x) => x.on !== false && x.from?.trim() && x.to?.trim() && x.from.trim() !== x.to.trim())
     .map((x) => [x.from.trim(), x.to.trim()]);
 }
-const byLen = (i) => (p, q) => q[i].length - p[i].length;
-export function maskText(text, pairs = maskPairs) {
+// 長い言葉から順に、いったん目印に替えてから最後にまとめて差し替える。
+// 置き換え先が別の元の言葉と同じでも、二重に置き換わらない（「A→B」「B→C」で A が C にならない）。
+function swap(text, pairs) {
   let t = text || '';
-  for (const [from, to] of [...pairs].sort(byLen(0))) t = t.split(from).join(to);
-  return t;
+  if (!pairs.length || !t) return t;
+  const sorted = [...pairs].sort((p, q) => q[0].length - p[0].length);
+  sorted.forEach(([from], i) => { t = t.split(from).join(`\u0000${i}\u0000`); });
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => sorted[i][1]);
 }
-function unmaskText(text, pairs) {
-  let t = text || '';
-  for (const [from, to] of [...pairs].sort(byLen(1))) t = t.split(to).join(from);
-  return t;
-}
+export const maskText = (text, pairs = maskPairs) => swap(text, pairs);
+const unmaskText = (text, pairs) => swap(text, pairs.map(([from, to]) => [to, from]));
 // 少しずつ届く文章を戻す。置き換えた言葉が途中で切れて届くことがあるので、切れていそうな末尾は次まで待つ。
 function unmasker(pairs) {
   let raw = '';
