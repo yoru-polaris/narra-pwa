@@ -128,7 +128,7 @@ function heroOf(chat) {
     return hc.name?.trim() || hc.text?.trim() ? { name: hc.name?.trim() || '主人公', text: hc.text || '' } : null;
   }
   const card = S.chars.find((c) => c.id === chat.heroId && c.type === 'hero');
-  return card ? { name: card.name || '主人公', text: card.core || '', card } : null;
+  return card ? { name: card.name || '主人公', text: [card.core || '', card.growth?.trim() && `### これまでの変化（ほかの話を経て深まったこと）\n${card.growth.trim()}`].filter(Boolean).join('\n'), card } : null;
 }
 
 // 以前の形式（主人公も charIds に入っていた）を、主人公＝heroId に分ける
@@ -170,6 +170,7 @@ function buildSystem(chat, recentText, summaryText) {
   const loaded = [];
   const block = (c) => {
     let text = `## ${c.name}\n${c.core || ''}`.trim();
+    if (c.growth?.trim()) text += `\n### これまでの変化（ほかの話を経て深まったこと）\n${c.growth.trim()}`;
     const keys = [c.name, ...(c.keywords || '').split(/[,、，\n]+/)].map((k) => k.trim()).filter(Boolean);
     if (c.detail?.trim() && (c.alwaysDetail || keys.some((k) => recentText.includes(k)))) {
       text += `\n${c.detail.trim()}`;
@@ -712,6 +713,78 @@ async function translateThought(m) {
   }
 }
 
+// ---------- キャラの変化を記録する ----------
+// このチャットで変わったこと・深まったことを、AIに箇条書きの下書きにしてもらい、カードに書き足す。
+const GROWTH_PROMPT = `あなたは物語の記録係です。渡される「キャラクターのカード」と「物語の本文」を読み、この物語を通じてそのキャラクターに起きた変化や、新しく分かったことを書き出してください。
+
+- 書くのは、カードにまだ書かれていないことだけ。カードにすでにあることは書かない。
+- 次の観点から、本文で実際に起きたことだけを拾う。推測で足さない。
+  ・性格や考え方の変化（以前はこうだったが、今はこうなった）
+  ・主人公との関係の変化（呼び方、距離、信頼、感情）
+  ・明らかになった過去・秘密・弱さ・好み
+  ・口調、癖、習慣の変化
+  ・ほかの人物との関係の変化
+  ・決まったこと、約束、まだ解決していないこと
+- 箇条書きで、1項目1〜2文。全体で600字以内。
+- このキャラクターを別の話に登場させるときに役立つ書き方にする（「〜するようになった」「〜を知っている」など）。
+- 内容を和らげたり、評価や感想を加えたりしない。前置きや見出しは書かず、箇条書きだけを出力する。`;
+
+function openGrowth() {
+  $('#sheetTitle').textContent = 'キャラの変化を記録する';
+  const hero = heroOf(S.chat)?.card;
+  const cast = [...chatChars(S.chat).filter((c) => (c.type || 'char') === 'char'), hero].filter(Boolean);
+  $('#sheetBody').replaceChildren(...[
+    h('p', { class: 'hint', text: 'このチャットで変わったこと・深まったことを、AIに下書きしてもらい、キャラのカードに書き足します。書き足した内容は、そのカードを使うどのチャットでも読み込まれます。下書きは保存する前に直せます。' }),
+    ...cast.map((c) => h('div', { class: 'row' }, h('button', { class: 'plain withic', onclick: () => draftGrowth(c) }, avatar(c, 'av sm') || icon('user'), `${c.name || '（名前なし）'}${c.type === 'hero' ? '（主人公）' : ''}`))),
+    !cast.length && h('p', { class: 'hint', text: 'このチャットには、カードの登場人物も主人公もいません。右上の「この話の設定」で選んでください。' }),
+  ].filter(Boolean));
+  show('#sheet');
+}
+
+async function draftGrowth(c) {
+  const chat = S.chat;
+  const path = pathTo(chat.leafId).filter((m) => !m.side);
+  if (!path.length) { alert('まだ会話がありません。'); return; }
+  const cut = summaryCut(chat, path);
+  const story = [cut ? `# これまでのあらすじ\n${chat.summary.text}` : '', path.slice(cut).map((m) => `【${m.role === 'user' ? (heroOf(chat)?.name || '主人公') : '語り・相手役'}】\n${apiMessage(m).text}`).join('\n\n')].filter(Boolean).join('\n\n');
+  const card = [`名前：${c.name}`, c.core && `【設定】\n${c.core}`, c.detail && `【詳細】\n${c.detail}`, c.growth && `【これまでの変化】\n${c.growth}`].filter(Boolean).join('\n\n');
+  $('#sheetTitle').textContent = `${c.name} の変化`;
+  const out = h('div', { class: 'translated', text: 'まとめています…（会話が長いと1分ほどかかります）' });
+  $('#sheetBody').replaceChildren(h('p', { class: 'hint', text: `「${modelLabel(summaryConn())}」で読んでいます（要約・翻訳に使うモデル）。` }), out);
+  let text = '';
+  try {
+    for await (const ev of streamChat(summaryConn(), { purpose: '変化の記録', system: GROWTH_PROMPT, messages: [{ role: 'user', text: `# キャラクターのカード\n${card}\n\n# 物語の本文\n${story}` }] })) {
+      if (ev.text) { text += ev.text; out.textContent = text; }
+      if (ev.notice && !text) throw new Error(ev.notice);
+    }
+    if (!text.trim()) throw new Error('返事が空でした。');
+  } catch (e) {
+    out.textContent = `まとめられませんでした。\n${e.message}`;
+    return;
+  }
+  const head = `【${chat.title || '無題のチャット'}・${new Date().toLocaleDateString('ja-JP')}】`;
+  const draft = text.trim();
+  openEditor({
+    title: `${c.name} の変化（下書き）`,
+    value: draft,
+    done: { label: 'カードに書き足す', fn: async (v) => {
+      if (!v.trim()) return;
+      c.growth = [c.growth?.trim(), `${head}\n${v.trim()}`].filter(Boolean).join('\n\n');
+      await db.put('chars', c);
+      closePanels();
+      toast(`「${c.name}」のカードに書き足しました`);
+    } },
+    extra: [{ label: '別のカードとして保存（この話の後の姿）', fn: async (v) => {
+      if (!v.trim()) return;
+      const copy = { ...c, id: uid(), name: `${c.name}（${(chat.title || 'この話').slice(0, 12)}の後）`, growth: [c.growth?.trim(), `${head}\n${v.trim()}`].filter(Boolean).join('\n\n'), createdAt: Date.now() };
+      S.chars.push(copy);
+      await db.put('chars', copy);
+      closePanels();
+      toast(`「${copy.name}」として保存しました`);
+    } }],
+  });
+}
+
 function summaryConn() {
   const cfg = S.settings.summary;
   const base = S.settings.connections.find((c) => c.id === cfg.connId) || activeConn();
@@ -812,6 +885,7 @@ function openChatMenu() {
     }),
     item('search', 'このチャットを検索', () => openFind(S.lastFind || '')),
     h('p', { class: 'grouphead', text: '見る・のぞく' }),
+    item('pencil', 'キャラの変化を記録する', openGrowth),
     item('phone', 'スマホをのぞく', phone.openPeekSheet),
     item('gauge', '使用量（トークン・キャッシュ）', openUsage),
     item('gauge', '通信の記録（エラーの確認用）', openNetLog),
@@ -1859,6 +1933,7 @@ function charCard(c) {
     !simple && field('キーワード（「、」で区切る）', bound(c, 'keywords', save, { type: 'text', placeholder: type === 'world' ? '例: 王都、騎士団、魔法学院' : '例: ひよ、日和、先輩' })),
     !simple && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.alwaysDetail, onchange: (e) => { c.alwaysDetail = e.target.checked; save(); } }), '詳細もいつも読み込む（名前やキーワードが出なくても）'),
     type === 'char' && field('始まり方（最初のメッセージ）', bound(c, 'greeting', save, { class: 'big', placeholder: '新しいチャットでこの人物を選ぶと、「この始まり方で始める」ボタンが出ます。空欄なら出ません。' }, 'textarea')),
+    (type === 'char' || type === 'hero') && field('これまでの変化（いつも読み込む）', bound(c, 'growth', save, { class: 'big', placeholder: 'ほかの話を経て変わった性格、深まった過去、関係の変化など。チャット名 →「キャラの変化を記録する」から書き足せます。' }, 'textarea'), 'このカードを使うどのチャットでも、毎回AIに渡されます。'),
     type === 'char' && h('div', { class: 'f' }, '背景画像（この人物を使うチャットの背景）',
       h('div', { class: 'btnrow' },
         h('button', { text: c.bg ? '画像を変える' : '画像を選ぶ', onclick: () => bgPick.click() }),
