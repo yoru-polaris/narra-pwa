@@ -165,7 +165,7 @@ function summaryCut(chat, path) {
   return i >= 0 && i < path.length - 1 ? i + 1 : 0;
 }
 
-function buildSystem(chat, recentText, summaryText) {
+function buildSystem(chat, recentText, summaryText, refsText = '') {
   const parts = [promptOf(chat.promptId)?.text || ''];
   const loaded = [];
   const block = (c) => {
@@ -188,6 +188,7 @@ function buildSystem(chat, recentText, summaryText) {
     const list = chars.filter((c) => (c.type || 'char') === type);
     if (list.length) parts.push(`${title}\n\n${list.map(block).join('\n\n')}`);
   }
+  if (refsText) parts.push(`# ほかの話（読ませた資料。このチャットとは別の物語です）\n\n${refsText}`);
   if (chat.note?.trim()) parts.push(`# 今回の話\n\n${chat.note.trim()}`);
   if (summaryText) parts.push(`# これまでのあらすじ\n\n${summaryText.trim()}`);
   return { system: fillNames(chat, parts.filter(Boolean).join('\n\n')), loaded };
@@ -785,6 +786,74 @@ async function draftGrowth(c) {
   });
 }
 
+// ---------- ほかの話を読ませる ----------
+// 別のチャットの本文（番外は除く）か、そのあらすじを、このチャットの資料としてAIに渡す。話ごとに選べる。
+function storyOf(chat, msgs) {
+  const byId = new Map(msgs.filter((m) => !m.deletedAt).map((m) => [m.id, m]));
+  const path = [];
+  for (let id = chat.leafId; id && byId.has(id); id = byId.get(id).parentId) path.unshift(byId.get(id));
+  const hero = heroOf(normalizeChat(chat))?.name || '主人公';
+  return path.filter((m) => !m.side && m.text).map((m) => `【${m.role === 'user' ? hero : '本文'}】\n${m.text}`).join('\n\n');
+}
+
+async function loadRefs(chat) {
+  const out = [];
+  for (const r of chat.refs || []) {
+    const other = S.chats.find((c) => c.id === r.chatId && c.id !== chat.id);
+    if (!other) continue;
+    const story = storyOf(other, await db.messagesOf(other.id));
+    if (!story) continue;
+    let body = story;
+    if (r.mode !== 'full') {
+      if (other.refSummary?.leafId !== other.leafId || !other.refSummary?.text) {
+        toast(`「${other.title || '無題'}」のあらすじを作っています…`);
+        let text = '';
+        for await (const ev of streamChat(summaryConn(), { purpose: 'ほかの話の要約', system: SUMMARY_PROMPT, messages: [{ role: 'user', text: `# 続きの本文\n${story}` }] })) {
+          if (ev.text) text += ev.text;
+          if (ev.notice && !text) throw new Error(ev.notice);
+        }
+        if (!text.trim()) throw new Error(`「${other.title || '無題'}」のあらすじが空でした。`);
+        other.refSummary = { text: text.trim(), leafId: other.leafId, at: Date.now() };
+        await db.put('chats', other);
+      }
+      body = other.refSummary.text;
+    }
+    out.push(`## ${other.title || '無題の話'}（${r.mode === 'full' ? '本文' : 'あらすじ'}）\n${body}`);
+  }
+  return out.join('\n\n');
+}
+
+async function openRefs() {
+  $('#sheetTitle').textContent = 'ほかの話を読ませる';
+  const chat = S.chat;
+  const refs = (chat.refs ||= []);
+  const others = S.chats.filter((c) => c.id !== chat.id).sort((a, b) => b.updatedAt - a.updatedAt);
+  const sizes = new Map(await Promise.all(others.map(async (c) => [c.id, storyOf(c, await db.messagesOf(c.id)).length])));
+  const saveRefs = async () => { if (S.chats.includes(chat)) await db.put('chats', chat); };
+  const total = () => refs.reduce((n, r) => n + (r.mode === 'full' ? sizes.get(r.chatId) || 0 : 2000), 0);
+  const draw = () => {
+    $('#sheetBody').replaceChildren(...[
+      h('p', { class: 'hint', text: '選んだ話を、このチャットの資料としてAIに毎回渡します。短い話は「本文まるごと」、長い話は「あらすじ」がおすすめです。あらすじは、初めて使うときに「要約・翻訳に使うモデル」で作り、話が進むまでは作り直しません。番外は含めません。' }),
+      h('p', { class: 'hint', text: `今の目安：毎回およそ ${total().toLocaleString()} 字ぶん増えます。` }),
+      ...others.map((c) => {
+        const r = refs.find((x) => x.chatId === c.id);
+        const size = sizes.get(c.id) || 0;
+        return h('div', { class: `refrow ${r ? 'on' : ''}` },
+          h('button', { class: 'plain withic', onclick: async () => {
+            if (r) refs.splice(refs.indexOf(r), 1); else refs.push({ chatId: c.id, mode: size > 20000 ? 'summary' : 'full' });
+            await saveRefs(); draw();
+          } }, icon(r ? 'boxOn' : 'boxOff'), h('span', { class: 't', text: c.title || '（無題）' }), h('small', { text: `${size.toLocaleString()}字` })),
+          r && h('div', { class: 'modes' }, [['full', '本文まるごと'], ['summary', `あらすじ${c.refSummary?.leafId === c.leafId ? '（作成済み）' : ''}`]].map(([mode, label]) =>
+            h('button', { class: r.mode === mode ? 'on' : '', text: label, onclick: async () => { r.mode = mode; await saveRefs(); draw(); } }))));
+      }),
+      !others.length && h('p', { class: 'hint', text: 'ほかのチャットがありません。' }),
+      h('div', { class: 'btnrow' }, h('button', { class: 'primary', text: '閉じる', onclick: () => { closePanels(); } })),
+    ].filter(Boolean));
+  };
+  draw();
+  show('#sheet');
+}
+
 function summaryConn() {
   const cfg = S.settings.summary;
   const base = S.settings.connections.find((c) => c.id === cfg.connId) || activeConn();
@@ -1048,12 +1117,26 @@ const continueFrom = (m) => generate(m.id, { extraUser: S.settings.ui.continueTe
 
 async function generate(parentId, opts = {}) {
   if (S.busy) return;
+  let refsText = '';
+  if (S.chat.refs?.length) {
+    const chat0 = S.chat;
+    S.busy = true;
+    $('#btnSend').textContent = '準備中';
+    try { refsText = await loadRefs(chat0); } catch (e) {
+      S.busy = false;
+      S.error = `読ませるほかの話を用意できませんでした。\n${e.message}`;
+      render();
+      return;
+    }
+    S.busy = false;
+    if (S.chat !== chat0) return;
+  }
   const conn = activeConn();
   const fullPath = pathTo(parentId);
   let cut = summaryCut(S.chat, [...fullPath, {}]);
   if (cut >= fullPath.length || !fullPath.slice(cut).some((x) => !x.side)) cut = 0;
   const history = fullPath.slice(cut).filter((x) => !x.side).map(apiMessage);
-  const { system, loaded } = buildSystem(S.chat, history.slice(-4).map((x) => x.text).join('\n'), cut ? S.chat.summary.text : '');
+  const { system, loaded } = buildSystem(S.chat, history.slice(-4).map((x) => x.text).join('\n'), cut ? S.chat.summary.text : '', refsText);
   if (opts.extraUser) history.push({ role: 'user', text: opts.extraUser });
   if (conn?.tailUser?.trim()) history.push({ role: 'user', text: conn.tailUser });
   const prefill = conn?.tailModel?.trim() ? conn.tailModel : '';
@@ -1603,6 +1686,12 @@ function openSetup() {
     ...group('char', '相手役・登場人物', 'まだありません。下の「作る・編集する」から追加できます。'),
     ...group('world', '世界設定', 'まだありません。'),
     ...group('doc', '資料', 'まだありません。'),
+    h('h3', { class: 'grouphead', text: 'ほかの話を読ませる' }),
+    ...(chat.refs || []).map((r) => {
+      const other = S.chats.find((c) => c.id === r.chatId);
+      return other && h('div', { class: 'row pick on' }, h('button', { class: 'plain withic', onclick: openRefs }, icon('book'), `${other.title || '（無題）'}（${r.mode === 'full' ? '本文まるごと' : 'あらすじ'}）`));
+    }).filter(Boolean),
+    h('div', { class: 'btnrow' }, h('button', { text: (chat.refs || []).length ? '選び直す' : '話を選ぶ', onclick: openRefs })),
     h('h3', { class: 'grouphead', text: '今回の話' }),
     field('', bound(chat, 'note', saveChatOnly, { 'data-title': '今回の話', placeholder: 'このチャットだけの設定や、話の始まり。\n例: 文化祭の前日。二人がけんかするところから始める。' }, 'textarea')),
     h('h3', { class: 'grouphead', text: 'プロンプト' }),

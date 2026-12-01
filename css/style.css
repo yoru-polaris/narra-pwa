@@ -467,3 +467,10 @@ textarea.tapedit { cursor: pointer; }
 .connstatus strong { display: block; font-size: 13px; color: var(--accent); }
 .connstatus .url { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--sub); overflow-wrap: anywhere; margin-top: 4px; }
 .connstatus .warn { color: var(--danger); margin-top: 4px; }
+.refrow { border-bottom: 1px solid var(--line); padding: 4px 0 8px; }
+.refrow .plain { padding: 8px 4px; } .refrow .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.refrow small { color: var(--sub); font-size: 12px; margin-left: 8px; flex: none; }
+.refrow.on .ic { color: var(--accent); }
+.refrow .modes { display: flex; gap: 6px; padding-left: 34px; }
+.refrow .modes button { font-size: 13px; padding: 3px 12px; border-radius: 999px; }
+.refrow .modes button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
