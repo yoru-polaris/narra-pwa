@@ -1,6 +1,6 @@
 // アプリ本体をキャッシュして、電波がなくても画面を開けるようにする。
 // 通信できるときは常に最新版を取りに行く（更新がすぐ反映される）。
-const CACHE = 'sousaku-v1';
+const CACHE = 'sousaku-v2';
 const SHELL = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/db.js', 'js/api.js', 'js/phone.js', 'js/inserts.js', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -19,7 +19,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // ブラウザの一時保存（GitHub Pages は最大10分）を使わず、毎回サーバーに新しい版がないか確かめる
+    fetch(e.request, { cache: 'no-cache' })
       .then((resp) => {
         if (resp.ok) {
           const copy = resp.clone();

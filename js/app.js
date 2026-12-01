@@ -2225,6 +2225,14 @@ async function loadAll() {
     S.settings.lastCharIds = (S.settings.lastCharIds || []).filter((id) => !isHero(id));
   }
   if (!Array.isArray(S.settings.inserts)) S.settings.inserts = DEFAULT_INSERTS.map((i) => ({ id: uid(), ...i }));
+  // 更新で増えた見本は、一度だけ自動で足す（自分で消した見本や、書き換えた見本には触らない）
+  const FIRST_PRESETS = ['日記', '夢をのぞく', '心の声', '周りの噂（掲示板）', 'その頃、別の場所では', 'スマホの中身（文字版）', '状況メモ', '次の展開の候補', '場面を切り替える', 'エンディングへ向かう', '最終回を書く'];
+  const seen = new Set(S.settings.presetsSeen || FIRST_PRESETS);
+  const have = new Set(S.settings.inserts.map((i) => i.name));
+  const added = DEFAULT_INSERTS.filter((i) => !seen.has(i.name) && !have.has(i.name));
+  if (added.length) S.settings.inserts.push(...added.map((i) => ({ id: uid(), ...i })));
+  S.settings.presetsSeen = DEFAULT_INSERTS.map((i) => i.name);
+  if (added.length) setTimeout(() => toast(`差し込みに新しい見本が増えました：${added.map((i) => i.name).join('、')}`), 1200);
   S.settings.summary = { connId: '', model: '', auto: false, threshold: 40, keep: 10, ...settings?.summary };
   applyUi();
   const hasBg = await applyBg();
