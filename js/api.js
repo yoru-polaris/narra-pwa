@@ -184,7 +184,7 @@ async function* gemini(conn, { system, messages, signal, json, purpose }) {
   for await (const chunk of sse(resp)) {
     if (chunk.error) throw new Error(`エラー\n${chunk.error.message || JSON.stringify(chunk.error)}`);
     const block = chunk.promptFeedback?.blockReason;
-    if (block) yield { notice: `入力が${BLOCK_REASONS[block] || block}` };
+    if (block) yield { notice: `入力が${BLOCK_REASONS[block] || block}`, stopped: block };
     const u = chunk.usageMetadata;
     if (u) yield { usage: { in: u.promptTokenCount || 0, out: u.candidatesTokenCount || 0, think: u.thoughtsTokenCount || 0, cached: u.cachedContentTokenCount || 0 } };
     const cand = chunk.candidates?.[0];
@@ -193,7 +193,7 @@ async function* gemini(conn, { system, messages, signal, json, purpose }) {
       yield part.thought ? { thought: part.text } : { text: part.text };
     }
     const fin = cand?.finishReason;
-    if (fin && fin !== 'STOP') yield { notice: BLOCK_REASONS[fin] || `終了理由: ${fin}` };
+    if (fin && fin !== 'STOP') yield { notice: BLOCK_REASONS[fin] || `終了理由: ${fin}`, ...(fin !== 'MAX_TOKENS' ? { stopped: fin } : {}) };
   }
 }
 
@@ -237,7 +237,7 @@ async function* openai(conn, { system, messages, signal, json, purpose }) {
     if (thought && conn.showThoughts) yield { thought };
     if (d.content) yield { text: d.content };
     if (choice?.finish_reason === 'length') yield { notice: BLOCK_REASONS.MAX_TOKENS };
-    if (choice?.finish_reason === 'content_filter') yield { notice: BLOCK_REASONS.SAFETY };
+    if (choice?.finish_reason === 'content_filter') yield { notice: BLOCK_REASONS.SAFETY, stopped: 'SAFETY' };
   }
 }
 
@@ -254,10 +254,19 @@ async function* dummy(conn, { messages, signal, json, sample }) {
 // ---------- 伏せ字（送る前に置き換え、受け取ったら戻す） ----------
 // 辞書の「元の言葉 → 置き換える言葉」を、AIに送る直前だけ置き換える。返ってきた文章は、画面に出す前に元へ戻す。
 // 画面・保存・書き出しは元の言葉のまま。置き換えるのは送る文章だけ（画像の中の文字は対象外）。
+// あわせて、日本語の語句のあいだに入った不要な「_」（表記ゆれ・区切り表記）を取り除く整形や、区切り表記の自動収集も選べる。
+const IS_WORD = /[\u3005\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF10-\uFF5A]/;
+const JOINED_SPLIT = /([\u3005\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF10-\uFF5A])_(?=[\u3005\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF10-\uFF5A])/g;
+const JOINED_WORD = /[\u3005\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF10-\uFF5A](?:_[\u3005\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uFF10-\uFF5A])+/g;
+
 let maskPairs = [];
-export function setMasks(list) {
+let maskOpts = { cleanJoiners: false, autoLearn: false, keepHint: '' };
+let maskLearned = null;
+export function onMaskLearned(fn) { maskLearned = fn; }
+export function setMasks(list, opts = {}) {
   maskPairs = (list || []).filter((x) => x.on !== false && x.from?.trim() && x.to?.trim() && x.from.trim() !== x.to.trim())
     .map((x) => [x.from.trim(), x.to.trim()]);
+  maskOpts = { cleanJoiners: !!opts.cleanJoiners, autoLearn: !!opts.autoLearn, keepHint: opts.keepHint || '' };
 }
 // 長い言葉から順に、いったん目印に替えてから最後にまとめて差し替える。
 // 置き換え先が別の元の言葉と同じでも、二重に置き換わらない（「A→B」「B→C」で A が C にならない）。
@@ -269,23 +278,45 @@ function swap(text, pairs) {
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => sorted[i][1]);
 }
 export const maskText = (text, pairs = maskPairs) => swap(text, pairs);
-const unmaskText = (text, pairs) => swap(text, pairs.map(([from, to]) => [to, from]));
+export const unmaskText = (text, pairs = maskPairs, clean = maskOpts.cleanJoiners) => {
+  const t = swap(text, pairs.map(([from, to]) => [to, from]));
+  return clean ? t.replace(JOINED_SPLIT, '$1') : t;
+};
+function collectJoined(raw) {
+  const found = [];
+  const seen = new Set();
+  for (const m of raw.matchAll(JOINED_WORD)) {
+    const to = m[0];
+    const from = to.replace(/_/g, '');
+    if (from.length >= 2 && from.length <= 30 && !seen.has(from)) {
+      seen.add(from);
+      found.push({ from, to });
+    }
+  }
+  return found;
+}
 // 少しずつ届く文章を戻す。前から順に、確定できた分だけを元に戻して出す。
 // まだ完成していない置き換え後の言葉（to）の途中は、次の文字が届くまで保留する。
 // 置き換え後の言葉どうしが先頭と末尾で重なっても壊れない。
-function unmasker(pairs) {
+function unmasker(pairs, clean = false) {
   const tos = [...pairs].sort((p, q) => q[1].length - p[1].length);   // 長い言葉から先に照合（最長一致）
   const maxTo = Math.max(0, ...tos.map(([, to]) => to.length));
   let buf = '';
+  let prevWord = false;
+  const emit = (s) => { if (s) prevWord = IS_WORD.test(s.slice(-1)); return s; };
   const consume = (final) => {
     let out = '';
     let i = 0;
     while (i < buf.length) {
       const hit = tos.find(([, to]) => buf.startsWith(to, i));
-      if (hit) { out += hit[0]; i += hit[1].length; continue; }
+      if (hit) { out += emit(hit[0]); i += hit[1].length; continue; }
       const rest = buf.length - i;
       if (!final && rest < maxTo && tos.some(([, to]) => to.length > rest && to.startsWith(buf.slice(i)))) break;
-      out += buf[i];
+      if (clean && buf[i] === '_' && prevWord) {
+        if (!final && i + 1 >= buf.length) break;
+        if (i + 1 < buf.length && IS_WORD.test(buf[i + 1])) { i += 1; continue; }
+      }
+      out += emit(buf[i]);
       i += 1;
     }
     buf = buf.slice(i);
@@ -294,27 +325,39 @@ function unmasker(pairs) {
   return { push(chunk) { buf += chunk; return consume(false); }, flush() { return consume(true); } };
 }
 
-async function* unmaskStream(gen, pairs) {
-  const text = unmasker(pairs);
-  const thought = unmasker(pairs);
-  for await (const ev of gen) {
-    const out = { ...ev };
-    if (ev.text) out.text = text.push(ev.text);
-    if (ev.thought) out.thought = thought.push(ev.thought);
-    if (out.text === '') delete out.text;
-    if (out.thought === '') delete out.thought;
-    if (Object.keys(out).length) yield out;
+async function* unmaskStream(gen, pairs, opts = {}) {
+  const text = unmasker(pairs, opts.cleanJoiners);
+  const thought = unmasker(pairs, opts.cleanJoiners);
+  let rawText = '';
+  let rawThought = '';
+  try {
+    for await (const ev of gen) {
+      const out = { ...ev };
+      if (ev.text) { if (opts.autoLearn) rawText += ev.text; out.text = text.push(ev.text); }
+      if (ev.thought) { if (opts.autoLearn) rawThought += ev.thought; out.thought = thought.push(ev.thought); }
+      if (out.text === '') delete out.text;
+      if (out.thought === '') delete out.thought;
+      if (Object.keys(out).length) yield out;
+    }
+    const t = text.flush();
+    const th = thought.flush();
+    if (t || th) yield { ...(t ? { text: t } : {}), ...(th ? { thought: th } : {}) };
+  } finally {
+    if (opts.autoLearn && maskLearned) {
+      const found = collectJoined(`${rawText}\n${rawThought}`);
+      if (found.length) maskLearned(found);
+    }
   }
-  const t = text.flush();
-  const th = thought.flush();
-  if (t || th) yield { ...(t ? { text: t } : {}), ...(th ? { thought: th } : {}) };
 }
 
 export function streamChat(conn, req) {
   const pairs = maskPairs;
-  if (pairs.length) {
-    const gen = streamChatRaw(conn, { ...req, system: maskText(req.system || '', pairs), messages: req.messages.map((m) => ({ ...m, text: maskText(m.text || '', pairs) })) });
-    return unmaskStream(gen, pairs);
+  const opts = maskOpts;
+  if (pairs.length || opts.cleanJoiners || opts.autoLearn || opts.keepHint) {
+    const sys = pairs.length ? maskText(req.system || '', pairs) : (req.system || '');
+    const system = opts.keepHint ? [sys, opts.keepHint].filter(Boolean).join('\n\n') : sys;
+    const messages = pairs.length ? req.messages.map((m) => ({ ...m, text: maskText(m.text || '', pairs) })) : req.messages;
+    return unmaskStream(streamChatRaw(conn, { ...req, system, messages }), pairs, opts);
   }
   return streamChatRaw(conn, req);
 }

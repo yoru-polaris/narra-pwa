@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText } from './api.js';
+import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
@@ -64,7 +64,7 @@ const S = {
   settings: { connections: [], activeConnId: null, showImages: true, lastPromptId: null, lastChatId: null, lastCharIds: [],
     summary: { connId: '', model: '', auto: false, threshold: 40, keep: 10 },
     ui: { theme: 'auto', fontSize: '16', enterSend: false, followStream: false, showTimer: true, skipDeleteConfirm: false,
-      kbGap: 'auto', retries: '3', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
+      kbGap: 'auto', retries: '3', retryBlocked: false, retryPrompt: '', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
   prompts: [],
   chars: [],
   chats: [],
@@ -1169,10 +1169,15 @@ async function generate(parentId, opts = {}) {
   if (cut >= fullPath.length || !fullPath.slice(cut).some((x) => !x.side)) cut = 0;
   const history = fullPath.slice(cut).filter((x) => !x.side).map(apiMessage);
   const { system, loaded } = buildSystem(S.chat, history.slice(-4).map((x) => x.text).join('\n'), cut ? S.chat.summary.text : '', refsText);
-  if (opts.extraUser) history.push({ role: 'user', text: opts.extraUser });
-  if (conn?.tailUser?.trim()) history.push({ role: 'user', text: conn.tailUser });
+  const baseHistory = [...history];
+  if (opts.extraUser) baseHistory.push({ role: 'user', text: opts.extraUser });
+  if (conn?.tailUser?.trim()) baseHistory.push({ role: 'user', text: conn.tailUser });
   const prefill = conn?.tailModel?.trim() ? conn.tailModel : '';
-  if (prefill) history.push({ role: 'assistant', text: prefill });
+  const messagesFor = (retryNote) => [
+    ...baseHistory,
+    ...(retryNote ? [{ role: 'user', text: retryNote }] : []),
+    ...(prefill ? [{ role: 'assistant', text: prefill }] : []),
+  ];
   let got = false;
   let err = '';
   const m = { id: uid(), chatId: S.chat.id, parentId, role: 'assistant', text: prefill && conn.tailJoin ? prefill : '', thought: '', createdAt: Date.now() };
@@ -1229,14 +1234,30 @@ async function generate(parentId, opts = {}) {
   const tries = Number(ui.retries ?? 2);
   let useConn = conn;
   let fellBack = false;
+  let retriedStop = false;
+  let retryExtra = '';
   for (let attempt = 0; ; attempt++) {
+    let stopReason = '';
     try {
-      for await (const ev of streamChat(useConn, { purpose: attempt > 0 ? `やり直し${attempt}` : fellBack ? '予備モデル' : opts.side ? '番外' : '返事', system, messages: history, signal: abort.signal })) {
+      for await (const ev of streamChat(useConn, { purpose: retryExtra ? '言い換え再送' : attempt > 0 ? `やり直し${attempt}` : fellBack ? '予備モデル' : opts.side ? '番外' : '返事', system, messages: messagesFor(retryExtra), signal: abort.signal })) {
+        if (S.retryNote) S.retryNote = '';
         if (ev.text) { m.text += ev.text; got = true; }
         if (ev.thought) m.thought += ev.thought;
         if (ev.notice) m.notice = ev.notice;
+        if (ev.stopped) stopReason = ev.stopped;
         if (ev.usage) m.usage = ev.usage;
         paint();
+      }
+      if (!retriedStop && ui.retryBlocked && !abort.signal.aborted && (stopReason || !got)) {
+        retriedStop = true;
+        retryExtra = ui.retryPrompt?.trim() || '直前の返事が途中で止まりました。表現や表記を工夫して、内容を損なわずに書き直してください。';
+        got = false;
+        m.text = prefill && conn.tailJoin ? prefill : '';
+        m.thought = '';
+        delete m.notice;
+        S.retryNote = '返事が止まったため、もう一度やり直しています…';
+        paint();
+        continue;
       }
       break;
     } catch (e) {
@@ -1885,13 +1906,28 @@ const testResults = new Map();   // 接続テストの結果（画面を描き�
 
 // 伏せ字の辞書
 // 伏せ字を通信側に渡す（全体スイッチがオフなら空にする）
-const applyMasks = () => setMasks(S.settings.masksOn === false ? [] : S.settings.masks || []);
+const KEEP_MASK_HINT = '入力や設定の文章で、仮名や「_」区切りになっている語句があれば、誤字として直さず同じ表記のまま出力してください。';
+const applyMasks = () => {
+  const on = S.settings.masksOn !== false;
+  setMasks(on ? S.settings.masks || [] : [], {
+    cleanJoiners: on && S.settings.cleanUnderscore !== false,
+    autoLearn: on && S.settings.autoLearnMasks !== false,
+    keepHint: on && S.settings.maskKeepHint ? KEEP_MASK_HINT : '',
+  });
+};
 
-// 「元の言葉 → 置き換える言葉」を1行ずつ。→ / -> / => / , / タブ のどれで区切ってもよい
+function toJoinedWord(word) {
+  const chars = Array.from(word);
+  return chars.length === 1 ? `_${word}_` : chars.join('_');
+}
+
+// 「元の言葉 → 置き換える言葉」を1行ずつ。→ / -> / => / , / タブ のどれで区切ってもよい。元の言葉だけなら「言_葉」の形にする。
 function parseMaskLines(text) {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
     const m = /^(.+?)\s*(?:→|->|=>|⇒|,|，|\t)\s*(.+)$/.exec(line);
-    return m && { from: m[1].trim(), to: m[2].trim() };
+    if (m) return { from: m[1].trim(), to: m[2].trim() };
+    if (!/\s/.test(line) && line.length <= 30) return { from: line, to: toJoinedWord(line) };
+    return null;
   }).filter((x) => x && x.from && x.to && x.from !== x.to);
 }
 
@@ -1899,7 +1935,7 @@ function maskCard() {
   const list = (S.settings.masks ||= []);
   const save = () => { applyMasks(); saveSettings(); };
   const allOn = S.settings.masksOn !== false;
-  const bulk = h('textarea', { rows: 4, placeholder: '山田太郎 → 佐藤（仮名）\n株式会社ほげ → A社\n（1行に1組。→ の代わりに , やタブでも区切れます）' });
+  const bulk = h('textarea', { rows: 4, placeholder: '山田太郎 → 佐藤（仮名）\n株式会社ほげ → A社\n（1行に1組。元の言葉だけを書くと「言_葉」の形になります）' });
   const addBulk = () => {
     const pairs = parseMaskLines(bulk.value);
     if (!pairs.length) { toast('登録できる行がありませんでした（「元の言葉 → 置き換える言葉」の形で書いてください）'); return; }
@@ -1916,6 +1952,8 @@ function maskCard() {
   const tryIn = h('textarea', { placeholder: '試しに文章を入れると、AIに送られる形が下に出ます。', rows: 2 });
   const tryOut = h('div', { class: 'result' });
   tryIn.addEventListener('input', () => { tryOut.textContent = tryIn.value ? `送られる文章：\n${maskText(tryIn.value)}` : ''; });
+  const optCheck = (key, def, label) => h('label', { class: 'chk' },
+    h('input', { type: 'checkbox', checked: S.settings[key] ?? def, disabled: !allOn, onchange: (e) => { S.settings[key] = e.target.checked; save(); } }), label);
   const row = (x) => h('div', { class: `maskrow ${x.on === false ? 'off' : ''}` },
     h('input', { type: 'checkbox', checked: x.on !== false, 'aria-label': '使う', onchange: (e) => { x.on = e.target.checked; save(); renderSettings(); } }),
     bound(x, 'from', save, { type: 'text', placeholder: '元の言葉' }),
@@ -1927,6 +1965,9 @@ function maskCard() {
     h('p', { class: 'hint', text: '実名・顧客名・社内用語など、AIのサーバーには送りたくない言葉を登録します。送る直前だけ「置き換える言葉」に差し替え、返ってきた文章は画面に出す前に元の言葉へ戻します。画面・保存・書き出しは元の言葉のままです。すべての接続先と、要約・翻訳・スマホなどにも効きます。' }),
     h('p', { class: 'hint', text: '置き換える言葉は「佐藤（仮名）」「A社」のような、自然な仮の名前がおすすめです。AIがそのまま使ってくれるので、正しく元に戻りやすくなります。普段の文章に出てくる言葉（「さん」「会社」など）は選ばないでください。画像の中の文字は置き換えません。' }),
     h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: allOn, onchange: (e) => { S.settings.masksOn = e.target.checked; save(); renderSettings(); } }), allOn ? '伏せ字を使う（オン）' : '伏せ字を使う（今はすべてオフ。登録はそのまま残っています）'),
+    optCheck('cleanUnderscore', true, '日本語のあいだの「_」を表示時に取り除く'),
+    optCheck('autoLearnMasks', true, '返事に出てきた「_」区切りの言葉を辞書に自動追加する'),
+    optCheck('maskKeepHint', false, '仮名や「_」区切りの表記をそのまま使うようAIに伝える'),
     ...list.map(row),
     h('div', { class: 'btnrow' },
       list.length > 0 && h('button', { text: 'すべてオン', onclick: () => { list.forEach((x) => { x.on = true; }); save(); renderSettings(); } }),
@@ -2204,7 +2245,8 @@ async function exportData() {
   // 設定も入れる（APIキーは入れない）
   const settings = {
     connections: S.settings.connections.map(({ apiKey, ...rest }) => rest),
-    activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary, masks: S.settings.masks, masksOn: S.settings.masksOn,
+    activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary,
+    masks: S.settings.masks, masksOn: S.settings.masksOn, cleanUnderscore: S.settings.cleanUnderscore, autoLearnMasks: S.settings.autoLearnMasks, maskKeepHint: S.settings.maskKeepHint,
     showImages: S.settings.showImages, bg: bg instanceof Blob ? await toDataUrl(bg) : null,
   };
   // 巨大な1本の文字列を作るとメモリ不足で失敗しやすいので、1件ずつ小分けにしてファイルにする
@@ -2279,7 +2321,12 @@ async function importData(file) {
       if (st.activeConnId) S.settings.activeConnId = st.activeConnId;
       for (const k of ['ui', 'summary']) if (st[k]) S.settings[k] = { ...S.settings[k], ...st[k] };
       if (st.showImages != null) S.settings.showImages = st.showImages;
-      if (Array.isArray(st.masks)) { S.settings.masks = st.masks; S.settings.masksOn = st.masksOn; applyMasks(); }
+      if (Array.isArray(st.masks)) {
+        S.settings.masks = st.masks;
+        S.settings.masksOn = st.masksOn;
+        for (const k of ['cleanUnderscore', 'autoLearnMasks', 'maskKeepHint']) if (st[k] !== undefined) S.settings[k] = st[k];
+        applyMasks();
+      }
       if (typeof st.bg === 'string' && st.bg.startsWith('data:image/')) await db.kvSet('bg', await (await fetch(st.bg)).blob());
       await saveSettings();
     }
@@ -2422,7 +2469,9 @@ function renderSettings() {
         check('showTimer', '返事を待っている間、秒数を表示する'),
         check('enterSend', 'Enterキーで送信する', 'オンにすると、iPhoneのキーボードでは「改行」キーで送信されます（改行できなくなります）。外付けキーボードやPC向けです。Shift+Enterで改行できます。'),
         check('skipDeleteConfirm', 'メッセージ削除のときに確認しない'),
-        field('混んでいるときの自動やり直し', select(ui, 'retries', [['0', 'しない'], ['1', '1回まで'], ['2', '2回まで'], ['3', '3回まで'], ['4', '4回まで'], ['5', '5回まで']], save), '「利用上限（429）」やサーバーのエラーで失敗したとき、少し待って自動でやり直します。返事が途中まで来ていたらやり直しません。')),
+        field('混んでいるときの自動やり直し', select(ui, 'retries', [['0', 'しない'], ['1', '1回まで'], ['2', '2回まで'], ['3', '3回まで'], ['4', '4回まで'], ['5', '5回まで']], save), '「利用上限（429）」やサーバーのエラーで失敗したとき、少し待って自動でやり直します。返事が途中まで来ていたらやり直しません。'),
+        check('retryBlocked', '返事が空や中断で終わったとき、1回だけ自動でやり直す', '文字数上限以外の理由で返事が止まったとき、下の指示を添えてもう一度だけ送ります。画面や履歴には残りません。'),
+        field('やり直すときに添える指示（空欄なら言い換えを促す）', bound(ui, 'retryPrompt', save, { 'data-title': 'やり直すときに添える指示', placeholder: '例: 表現を穏やかに言い換えて、続きを書いてください。' }, 'textarea'))),
       h('div', { class: 'card' },
         h('strong', { text: 'メッセージのボタン' }),
         field('ボタンの出し方', select(ui, 'toolsMode', { always: 'いつも表示する', tap: '吹き出しをタップしたときだけ表示する' }, save), '「タップしたときだけ」でも、最後のメッセージにはいつも表示されます。'),
@@ -2671,6 +2720,20 @@ onProjectLearned((used) => {
   const real = S.settings.connections.find((c) => c.id === used.id);
   if (!real || keyTag(real.apiKey) !== used.projectFor) return;
   Object.assign(real, { project: used.project, projectFor: used.projectFor, projectSrc: used.projectSrc });
+  saveSettings();
+});
+// 返事の中に出てきた「語_句」のような区切り表記を、次回以降も同じ表記で揃えるため辞書へ自動追加する
+onMaskLearned((found) => {
+  if (S.settings.masksOn === false || S.settings.autoLearnMasks === false) return;
+  const list = (S.settings.masks ||= []);
+  let added = 0;
+  for (const p of found) {
+    if (list.some((x) => x.from?.trim() === p.from || x.to?.trim() === p.to)) continue;
+    list.push({ id: uid(), from: p.from, to: p.to, on: true });
+    added++;
+  }
+  if (!added) return;
+  applyMasks();
   saveSettings();
 });
 
