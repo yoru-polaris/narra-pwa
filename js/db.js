@@ -16,7 +16,7 @@ function open() {
       if (!has('chars')) d.createObjectStore('chars', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => { opening = null; reject(req.error); };   // 失敗したら、次は開き直せるように
   }));
 }
 

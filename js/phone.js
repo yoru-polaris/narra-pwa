@@ -97,7 +97,7 @@ export function initPhone(x) {
   let job = null;   // 生成中 { name, started, chars, abort }
 
   const list = (v) => (Array.isArray(v) ? v.filter((item) => item && typeof item === 'object') : []);
-  const onPeekSheet = () => !$('#sheet').hidden && $('#sheetTitle').textContent === 'スマホをのぞく';
+  const onPeekSheet = () => !$('#sheet').hidden && $('#sheet').dataset.kind === 'peek';
   const str = (v) => (v == null ? '' : String(v));
 
   // ---------- 生成 ----------
@@ -106,7 +106,7 @@ export function initPhone(x) {
     const path = x.pathTo(chat.leafId);
     if (!path.length) { alert('まだ会話がありません。少し話を進めてから試してください。'); return; }
     const hero = x.heroOf(chat)?.name || 'ユーザー';
-    const cut = x.summaryCut(chat, path);
+    const cut = x.summaryCut(chat, [...path, {}]);   // 最後のメッセージまで要約済みでも、あらすじを使う
     const { system } = x.buildSystem(chat, `${path.slice(-4).map((m) => m.text).join('\n')}\n${name || ''}`, cut ? chat.summary.text : '');
     const talk = path.slice(cut).filter((m) => !m.side).map((m) => `【${m.role === 'user' ? hero : '語り・相手役'}】\n${x.apiMessage(m).text}`).join('\n\n');
     const who = name || '会話の主な相手役（あなたが判断する）';
@@ -175,7 +175,7 @@ export function initPhone(x) {
           } }, icon('trash')))),
       ].filter(Boolean));
     }
-    x.show('#sheet');
+    x.show('#sheet', 'peek');
   }
 
   // ---------- スマホの画面 ----------

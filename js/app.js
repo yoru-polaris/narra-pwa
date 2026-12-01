@@ -63,7 +63,7 @@ function icon(name) {
 const S = {
   settings: { connections: [], activeConnId: null, showImages: true, lastPromptId: null, lastChatId: null, lastCharIds: [],
     summary: { connId: '', model: '', auto: false, threshold: 40, keep: 10 },
-    ui: { theme: 'auto', fontSize: '16', enterSend: false, autoScroll: true, followStream: false, showTimer: true, skipDeleteConfirm: false,
+    ui: { theme: 'auto', fontSize: '16', enterSend: false, followStream: false, showTimer: true, skipDeleteConfirm: false,
       kbGap: 'auto', retries: '3', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
   prompts: [],
   chars: [],
@@ -281,6 +281,10 @@ const PAGE = 60;
 async function openChat(chat) {
   if (S.chat) saveDraft();
   S.abort?.abort();
+  S.gen = null;          // 生成中だった分は、ここで手放す（後片付けは向こうで静かに済ませる）
+  S.busy = false;
+  S.retryNote = '';
+  S.retryLast = null;
   S.chat = normalizeChat(chat);
   S.error = '';
   S.editing = null;
@@ -582,6 +586,7 @@ function dragBar(e) {
   const box = $('#messages');
   const r = box.getBoundingClientRect();
   const thumb = $('#scrollbar').firstElementChild.offsetHeight;
+  if (r.height <= thumb) return;
   const ratio = Math.min(1, Math.max(0, (e.clientY - r.top - thumb / 2) / (r.height - thumb)));
   box.scrollTop = ratio * (box.scrollHeight - box.clientHeight);
 }
@@ -604,6 +609,7 @@ async function shrinkImage(file, max = 1600) {
   const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const cv = h('canvas', { width: Math.round(bmp.width * scale), height: Math.round(bmp.height * scale) });
   cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  bmp.close?.();   // iPhone のメモリを早めに返す
   return new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.85));
 }
 
@@ -747,7 +753,7 @@ async function draftGrowth(c) {
   const chat = S.chat;
   const path = pathTo(chat.leafId).filter((m) => !m.side);
   if (!path.length) { alert('まだ会話がありません。'); return; }
-  const cut = summaryCut(chat, path);
+  const cut = summaryCut(chat, [...path, {}]);   // 最後のメッセージまで要約済みでも、あらすじを使う
   const story = [cut ? `# これまでのあらすじ\n${chat.summary.text}` : '', path.slice(cut).map((m) => `【${m.role === 'user' ? (heroOf(chat)?.name || '主人公') : '語り・相手役'}】\n${apiMessage(m).text}`).join('\n\n')].filter(Boolean).join('\n\n');
   const card = [`名前：${c.name}`, c.core && `【設定】\n${c.core}`, c.detail && `【詳細】\n${c.detail}`, c.growth && `【これまでの変化】\n${c.growth}`].filter(Boolean).join('\n\n');
   $('#sheetTitle').textContent = `${c.name} の変化`;
@@ -1138,19 +1144,24 @@ const continueFrom = (m) => generate(m.id, { extraUser: S.settings.ui.continueTe
 
 async function generate(parentId, opts = {}) {
   if (S.busy) return;
+  // この生成の目印と、止めるための仕組み。チャットを切り替えたあとは、古い生成は画面にもうさわらない
+  const run = {};
+  const abort = new AbortController();
+  S.gen = run;
+  S.abort = abort;
+  const mine = () => S.gen === run;
   let refsText = '';
   if (S.chat.refs?.length) {
     const chat0 = S.chat;
     S.busy = true;
     $('#btnSend').textContent = '準備中';
     try { refsText = await loadRefs(chat0); } catch (e) {
-      S.busy = false;
-      S.error = `読ませるほかの話を用意できませんでした。\n${e.message}`;
-      render();
+      if (mine()) { S.busy = false; S.gen = null; S.error = `読ませるほかの話を用意できませんでした。\n${e.message}`; render(); }
       return;
     }
+    if (!mine()) return;
     S.busy = false;
-    if (S.chat !== chat0) return;
+    if (S.chat !== chat0 || abort.signal.aborted) { S.gen = null; render(); return; }
   }
   const conn = activeConn();
   const fullPath = pathTo(parentId);
@@ -1163,12 +1174,14 @@ async function generate(parentId, opts = {}) {
   const prefill = conn?.tailModel?.trim() ? conn.tailModel : '';
   if (prefill) history.push({ role: 'assistant', text: prefill });
   let got = false;
+  let err = '';
   const m = { id: uid(), chatId: S.chat.id, parentId, role: 'assistant', text: prefill && conn.tailJoin ? prefill : '', thought: '', createdAt: Date.now() };
   if (loaded.length) m.loaded = loaded;
   if (opts.side) Object.assign(m, { side: true, sideName: opts.side.name, sideText: opts.side.text });
   m.modelId = conn?.type === 'dummy' ? '' : conn?.model || '';
   m.model = modelLabel(conn) + (S.settings.connections.length > 1 && conn?.type !== 'dummy' ? `（${conn.name}）` : '');
   const chat = S.chat;
+  const msgs = S.msgs;   // このチャットのメッセージ（途中でチャットを切り替えても、こちらを直す）
   const prevLeaf = chat.leafId;   // 失敗したら、ここに戻す（再生成の前に見ていた返事を見えなくしないため）
   S.msgs.set(m.id, m);
   chat.leafId = m.id;
@@ -1176,7 +1189,6 @@ async function generate(parentId, opts = {}) {
   S.retryLast = null;
   S.editing = null;
   S.busy = true;
-  S.abort = new AbortController();
   // 返事の書き始めの位置を決めたら、あとは画面を動かさない（文字が増えても上へ押し上げない）。
   // 下に余白を足しておき、返事が短いあいだも、置いた位置が押し戻されないようにする。
   const box0 = $('#messages');
@@ -1197,14 +1209,17 @@ async function generate(parentId, opts = {}) {
   const waiting = () => S.retryNote || `${m.thought ? '思考中' : '応答待ち'}…${ui.showTimer ? ` ${Math.round((Date.now() - started) / 1000)}秒` : ''}`;
   body.textContent = waiting();
   let queued = false;
+  let finished = false;   // 生成が終わって描き直したあとは、もう書き込まない（画像などを文字で上書きしないため）
   const paint = () => {
     if (queued) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
-      if (S.chat !== chat) return;
+      if (finished || S.chat !== chat) return;
       const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-      body.textContent = got || m.text ? m.text : waiting();
+      // 生成中にパネルを閉じるなどで画面が描き直されても、今ある吹き出しに書き込む
+      const el = box.querySelector(`[data-id="${m.id}"] .body`) || body;
+      el.textContent = got || m.text ? m.text : waiting();
       updateBar();
       if (stick && ui.followStream) scrollBottom();
     });
@@ -1216,7 +1231,7 @@ async function generate(parentId, opts = {}) {
   let fellBack = false;
   for (let attempt = 0; ; attempt++) {
     try {
-      for await (const ev of streamChat(useConn, { purpose: attempt > 0 ? `やり直し${attempt}` : fellBack ? '予備モデル' : opts.side ? '番外' : '返事', system, messages: history, signal: S.abort.signal })) {
+      for await (const ev of streamChat(useConn, { purpose: attempt > 0 ? `やり直し${attempt}` : fellBack ? '予備モデル' : opts.side ? '番外' : '返事', system, messages: history, signal: abort.signal })) {
         if (ev.text) { m.text += ev.text; got = true; }
         if (ev.thought) m.thought += ev.thought;
         if (ev.notice) m.notice = ev.notice;
@@ -1235,7 +1250,7 @@ async function generate(parentId, opts = {}) {
         paint();
         const ok = await new Promise((resolve) => {
           const t = setTimeout(() => resolve(true), wait * 1000);
-          S.abort.signal.addEventListener('abort', () => { clearTimeout(t); resolve(false); }, { once: true });
+          abort.signal.addEventListener('abort', () => { clearTimeout(t); resolve(false); }, { once: true });
         });
         S.retryNote = '';
         if (ok) continue;
@@ -1252,30 +1267,39 @@ async function generate(parentId, opts = {}) {
         attempt = -1;   // 予備のモデルでも、やり直しの回数は最初から数える
         continue;
       }
-      if (e.vertexProject && conn && !projectFor(conn)) {
-        conn.project = e.vertexProject;
-        conn.projectFor = keyTag(conn.apiKey);
-        conn.projectSrc = 'auto';
-        saveSettings();
-        if (conn.location && !got) continue;   // プロジェクトが分かったので、選んだリージョンでやり直す
-      }
-      S.error = e.message;
+      err = e.message;
       break;
     }
   }
-  S.retryNote = '';
+  if (mine()) S.retryNote = '';
 
   clearInterval(ticker);
-  S.busy = false;
-  if (got) {
-    await db.put('messages', m);
-  } else {
-    S.msgs.delete(m.id);
-    if (chat.leafId === m.id) chat.leafId = prevLeaf && S.msgs.has(prevLeaf) ? prevLeaf : parentId;
-    if (!S.error && !S.abort.signal.aborted) S.error = m.notice || '返事が空でした。もう一度試してください。';
-    if (S.error) S.retryLast = () => generate(parentId, opts);
+  finished = true;
+  if (!got) {
+    msgs.delete(m.id);
+    if (chat.leafId === m.id) chat.leafId = prevLeaf && msgs.has(prevLeaf) ? prevLeaf : parentId;
+    if (!err && !abort.signal.aborted) err = m.notice || '返事が空でした。もう一度試してください。';
   }
-  if (S.chat === chat) { await saveChat(); keepReadingPosition(() => { $('#messages').classList.remove('generating'); render(); }); } else { $('#messages').classList.remove('generating'); await db.put('chats', chat); }
+  if (got) await db.put('messages', m);
+  const own = mine();   // 目印を消す前に、自分の生成かどうかを確かめておく
+  if (own) {
+    S.busy = false;
+    S.gen = null;
+    S.retryNote = '';
+    if (!got && err) { S.error = err; S.retryLast = () => generate(parentId, opts); }
+  }
+  if (S.chat === chat && own) {
+    await saveChat();
+    keepReadingPosition(() => { $('#messages').classList.remove('generating'); render(); });
+  } else {
+    // チャットを切り替えたあとに終わった生成：データだけ保存し、今の画面には触らない
+    await db.put('chats', chat);
+    if (S.chat?.id === chat.id && !S.busy) {
+      if (got && !S.msgs.has(m.id)) S.msgs.set(m.id, m);
+      $('#messages').classList.remove('generating');
+      render();
+    }
+  }
   if (got && S.chat === chat && S.settings.summary.auto) {
     const p = pathTo(chat.leafId);
     if (p.length - summaryCut(chat, p) > Number(S.settings.summary.threshold || 40)) summarize(false);
@@ -1283,7 +1307,7 @@ async function generate(parentId, opts = {}) {
 }
 
 async function send() {
-  if (S.busy) { S.abort.abort(); return; }
+  if (S.busy) { S.abort?.abort(); return; }
   const input = $('#input');
   const text = input.value.trim();
   const leaf = S.msgs.get(S.chat.leafId);
@@ -1302,7 +1326,7 @@ async function send() {
   resizeInput();
   saveDraft();
   await Promise.all([db.put('messages', m), saveChat()]);
-  generate(m.id, { fromSend: true });
+  generate(m.id);
 }
 
 async function switchBranch(target) {
@@ -1354,12 +1378,20 @@ async function eraseMessages(list) {
   for (const chatId of byChat.keys()) {
     const all = await db.messagesOf(chatId);
     for (const src of list.filter((m) => m.chatId === chatId && m.files)) {
-      const users = all.filter((x) => x.filesRef === src.id && !gone.has(x.id));
+      // 生きている枝（ゴミ箱に入っていないもの）を優先して、添付の受け継ぎ先にする
+      const users = all.filter((x) => x.filesRef === src.id && !gone.has(x.id)).sort((p, q) => (p.deletedAt ? 1 : 0) - (q.deletedAt ? 1 : 0));
       if (!users.length) continue;
       const [heir, ...rest] = users;
       heir.files = src.files; delete heir.filesRef; fix.push(heir);
       for (const r of rest) { r.filesRef = heir.id; fix.push(r); }
-      if (S.chat?.id === chatId) S.fileStore?.set(heir.id, heir.files);
+      // 開いているチャットなら、画面が持っている同じメッセージにも反映する（あとで古い方で上書き保存されないように）
+      if (S.chat?.id === chatId) {
+        const live = S.msgs.get(heir.id);
+        if (live) { live.files = src.files; delete live.filesRef; }
+        for (const r of rest) { const lr = S.msgs.get(r.id); if (lr) lr.filesRef = heir.id; }
+        S.fileStore?.delete(src.id);
+        S.fileStore?.set(heir.id, heir.files);
+      }
     }
   }
   if (fix.length) await db.putMany('messages', fix);
@@ -1496,7 +1528,8 @@ async function removeMessage(m) {
 // ---------- パネル ----------
 const PANELS = ['#drawer', '#sheet', '#settings', '#phone', '#setup'];
 
-function show(sel) {
+function show(sel, kind = '') {
+  if (sel === '#sheet') $('#sheet').dataset.kind = kind;   // どのシートを開いているかの目印（スマホの待ち画面などで使う）
   PANELS.forEach((p) => ($(p).hidden = p !== sel));
   $('#backdrop').hidden = false;
 }
@@ -1542,7 +1575,7 @@ function openDrawer(keepSearch) {
     h('button', { text: 'テキスト取込', onclick: () => pickFile('.txt,text/plain', importText) }),
     h('button', { 'aria-label': 'ゴミ箱', class: 'trashbtn', onclick: openTrash }, icon('trash')),
   );
-  $('#chatList').replaceChildren(...S.chats
+  $('#chatList').replaceChildren(...[...S.chats]
     .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt)
     .filter(hit)
     .map((c) => h('div', { class: `chatrow ${c === S.chat ? 'on' : ''}` },
@@ -1915,7 +1948,6 @@ function connCard(c) {
     result.textContent = '接続を確認中…';
     let text = '';
     let msg = '';
-    let learned = false;
     const projBefore = projectFor(c);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -1925,20 +1957,12 @@ function connCard(c) {
         msg = text ? `【成功】つながりました\n返事: ${text}` : '【注意】つながりましたが、返事が空でした。';
         break;
       } catch (e) {
-        if (e.vertexProject && !projectFor(c)) {
-          c.project = e.vertexProject;
-          c.projectFor = keyTag(c.apiKey);
-          c.projectSrc = 'auto';
-          learned = true;
-          saveSettings();
-          if (c.location && attempt === 0) continue;   // 番号が分かったので、選んだリージョンでもう一度
-        }
         msg = `【失敗】${e.message}`;
         break;
       }
     }
     testResults.set(c.id, msg);
-    if (learned || projectFor(c) !== projBefore) renderSettings();   // 自動で入ったプロジェクト番号を画面にも出す（結果は描き直した画面に引き継ぐ）
+    if (projectFor(c) !== projBefore) renderSettings();   // 自動で入ったプロジェクト番号を画面にも出す（結果は描き直した画面に引き継ぐ）
     else { result.textContent = msg; btn.disabled = false; }
   };
 
@@ -2133,7 +2157,10 @@ const packChars = (list) => Promise.all(list.map(async (c) => {
 }));
 const unpackChars = (list) => Promise.all(list.map(async (c) => {
   const out = { ...c };
-  for (const k of ['bg', 'icon']) if (typeof c[k] === 'string') out[k] = await (await fetch(c[k])).blob();
+  for (const k of ['bg', 'icon']) {
+    if (typeof c[k] !== 'string') continue;
+    if (c[k].startsWith('data:image/')) out[k] = await (await fetch(c[k])).blob(); else delete out[k];   // 外部のアドレスは読みに行かない
+  }
   return out;
 }));
 
@@ -2244,12 +2271,16 @@ async function importData(file) {
     if (data.settings && confirm('このファイルには設定（接続先・表示・要約など）も入っています。今の設定を、ファイルの設定に置き換えますか？\nAPIキーは入っていないので、今のものがそのまま使われます。\n「キャンセル」なら設定は今のまま、チャットなどだけを読み込みます。')) {
       const st = data.settings;
       const keys = new Map(S.settings.connections.map((c) => [c.id, c.apiKey]));
-      if (Array.isArray(st.connections) && st.connections.length) S.settings.connections = st.connections.map((c) => ({ ...c, apiKey: keys.get(c.id) || '' }));
+      if (Array.isArray(st.connections) && st.connections.length) {
+        const fromFile = st.connections.map((c) => ({ ...c, apiKey: keys.get(c.id) || '' }));
+        const localOnly = S.settings.connections.filter((c) => !fromFile.some((f) => f.id === c.id));   // この端末にだけある接続先は残す
+        S.settings.connections = [...fromFile, ...localOnly];
+      }
       if (st.activeConnId) S.settings.activeConnId = st.activeConnId;
       for (const k of ['ui', 'summary']) if (st[k]) S.settings[k] = { ...S.settings[k], ...st[k] };
       if (st.showImages != null) S.settings.showImages = st.showImages;
       if (Array.isArray(st.masks)) { S.settings.masks = st.masks; S.settings.masksOn = st.masksOn; applyMasks(); }
-      if (st.bg) await db.kvSet('bg', await (await fetch(st.bg)).blob());
+      if (typeof st.bg === 'string' && st.bg.startsWith('data:image/')) await db.kvSet('bg', await (await fetch(st.bg)).blob());
       await saveSettings();
     }
     await loadAll();
@@ -2294,7 +2325,7 @@ function renderSettings() {
       h('p', { class: 'hint', text: '会話の途中で、入力欄の左の ✦ から呼び出す指示です。日記・夢・掲示板のような番外や、「エンディングへ向かう」のような進行の指示を登録しておけます。{{char}} は登場人物、{{user}} は主人公の名前に置き換わります。' }),
       ...S.settings.inserts.map(insertCard),
       h('button', { class: 'wide', text: '＋ 差し込みプロンプトを追加', onclick: () => {
-        const i = { id: uid(), name: '新しい差し込み', mode: 'side', text: '' };
+        const i = { id: uid(), name: '新しい差し込み', mode: 'side', text: '', savedAt: Date.now() };
         S.settings.inserts.push(i);
         S.openCard = i.id;
         saveSettings();
@@ -2427,6 +2458,7 @@ function renderSettings() {
           if (!confirm('チャット・プロンプト・APIキーをすべて削除します。\n本当によろしいですか？')) return;
           if (!confirm('元に戻せません。先に「ファイルに書き出す」でバックアップを取りましたか？\nOKを押すと削除します。')) return;
           await Promise.all(['chats', 'messages', 'prompts', 'chars', 'kv'].map(async (st) => db.delMany(st, (await db.all(st)).map((x) => x.id ?? x.key))));
+          try { Object.keys(localStorage).filter((k) => k.startsWith('sousaku:')).forEach((k) => localStorage.removeItem(k)); } catch { /* 消せなくても続ける */ }
           location.reload();
         } })),
       h('p', { class: 'hint', text: 'データはこの端末のブラウザ内に保存されています。ホーム画面のアイコンを削除すると消えるので、ときどき書き出しておくと安心です。' }),
@@ -2581,6 +2613,7 @@ composer.addEventListener('focusout', () => { clearTimeout(idleTimer); idleTimer
 // ボタンを押している途中で縮むと押し損ねるので、押している間は縮めない
 composer.addEventListener('pointerdown', () => { pressing = true; });
 document.addEventListener('pointerup', () => { if (pressing) setTimeout(() => { pressing = false; updateIdle(); }, 350); });
+document.addEventListener('pointercancel', () => { if (pressing) setTimeout(() => { pressing = false; updateIdle(); }, 350); });
 composer.classList.add('idle');
 
 $('#btnImages').addEventListener('click', () => {
@@ -2594,14 +2627,18 @@ $('#backdrop').addEventListener('click', closePanels);
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closePanels));
 document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; S.openCard = null; renderSettings(); }));
 
-document.addEventListener('visibilitychange', () => { if (document.hidden) { flushSaves(); saveDraft(); } });
-window.addEventListener('pagehide', saveDraft);
+// 全画面の編集画面で打っている途中の文章も、アプリを裏に回したらすぐ反映する
+function flushEditor() {
+  const st = editorState;
+  if (!st?.onInput) return;
+  clearTimeout(st.timer);
+  st.onInput($('#edText').value);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) { flushEditor(); flushSaves(); saveDraft(); } });
+window.addEventListener('pagehide', () => { flushEditor(); flushSaves(); saveDraft(); });
 // iPhoneではキーボードが出ても画面の高さが変わらず、入力欄が宙に浮いたり隠れたりする。
 // 実際に見えている範囲（visualViewport）に合わせて、画面全体の位置と高さを合わせ直す。
-// 新しいiOSでは、キーボードの上に浮かぶ操作バー（∧ ∨ ✓）の分が「見えている範囲」に含まれて
-// しまい、入力欄の下が隠れる。キーボードが出ている間だけ、その分の余白を追加で空ける。
-const isAppleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const floatingBar = isAppleTouch && typeof CSS !== 'undefined' && CSS.supports?.('anchor-name: --a');
+// キーボードの上に余白が必要な機種のために、歯車 →「表示」で手動の余白（kbGap）も足せる（「自動」は余白なし）。
 let fullHeight = 0;
 let lastWidth = 0;
 function fitViewport() {

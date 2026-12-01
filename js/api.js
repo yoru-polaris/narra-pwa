@@ -68,8 +68,6 @@ async function fail(resp) {
 // AIに送ったリクエストを、直近 LOG_MAX 件だけこの端末に残す（中身の文章やキーは残さない）。
 const LOG_MAX = 80;
 const LOG_KEY = 'sousaku:netlog';
-let currentPurpose = '';
-let currentConnName = '';
 export function readNetLog() {
   try { return JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { return []; }
 }
@@ -82,12 +80,13 @@ function logNet(entry) {
   } catch { /* 保存できなくても通信は続ける */ }
 }
 
-async function post(url, headers, body, signal) {
+// meta: { purpose, conn } … 通信の記録に残す用途と接続先の名前（送信ごとに渡す。同時に送っても取り違えない）
+async function post(url, headers, body, signal, meta = {}) {
   let resp;
   const text = JSON.stringify(body);
   const u = new URL(url);
   const entry = {
-    at: Date.now(), purpose: currentPurpose || '返事', conn: currentConnName,
+    at: Date.now(), purpose: meta.purpose || '返事', conn: meta.conn || '',
     project: /projects\/([\w.-]+)\//.exec(u.pathname)?.[1] || '',
     masked: maskPairs.length,
     host: u.host.replace('generativelanguage.googleapis.com', 'AI Studio').replace(/aiplatform(\.\w+\.rep)?\.googleapis\.com|[\w-]+-aiplatform\.googleapis\.com/, (h) => `Vertex ${/locations\/([\w-]+)/.exec(u.pathname)?.[1] || '（既定）'}`),
@@ -152,7 +151,7 @@ export function vertexUrl(conn, model) {
   return `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(loc)}/publishers/google/models/${model}:streamGenerateContent?alt=sse`;
 }
 
-async function* gemini(conn, { system, messages, signal, json }) {
+async function* gemini(conn, { system, messages, signal, json, purpose }) {
   const model = encodeURIComponent(conn.model.trim());
   const url = conn.type === 'vertex' ? vertexUrl(conn, model) : `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
 
@@ -181,7 +180,7 @@ async function* gemini(conn, { system, messages, signal, json }) {
     ].map((category) => ({ category, threshold: conn.safety }));
   }
 
-  const resp = await post(url, { 'x-goog-api-key': conn.apiKey.trim() }, body, signal);
+  const resp = await post(url, { 'x-goog-api-key': conn.apiKey.trim() }, body, signal, { purpose, conn: conn.name });
   for await (const chunk of sse(resp)) {
     if (chunk.error) throw new Error(`エラー\n${chunk.error.message || JSON.stringify(chunk.error)}`);
     const block = chunk.promptFeedback?.blockReason;
@@ -198,7 +197,7 @@ async function* gemini(conn, { system, messages, signal, json }) {
   }
 }
 
-async function* openai(conn, { system, messages, signal, json }) {
+async function* openai(conn, { system, messages, signal, json, purpose }) {
   const base = (conn.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
   const body = {
     model: conn.model.trim(),
@@ -220,7 +219,7 @@ async function* openai(conn, { system, messages, signal, json }) {
   if (conn.thinkMode === 'budget' && num(conn.thinkBudget) !== undefined) body.reasoning = { max_tokens: num(conn.thinkBudget) };
   if (conn.thinkMode === 'level' && conn.thinkLevel) body.reasoning = { effort: conn.thinkLevel };
 
-  const call = () => post(`${base}/chat/completions`, { Authorization: `Bearer ${conn.apiKey.trim()}` }, body, signal);
+  const call = () => post(`${base}/chat/completions`, { Authorization: `Bearer ${conn.apiKey.trim()}` }, body, signal, { purpose, conn: conn.name });
   let resp;
   try { resp = await call(); } catch (e) {
     // 使用量の報告指定（stream_options）を受け付けない互換サーバー向けに、外してもう一度
@@ -271,25 +270,30 @@ function swap(text, pairs) {
 }
 export const maskText = (text, pairs = maskPairs) => swap(text, pairs);
 const unmaskText = (text, pairs) => swap(text, pairs.map(([from, to]) => [to, from]));
-// 少しずつ届く文章を戻す。置き換えた言葉が途中で切れて届くことがあるので、切れていそうな末尾は次まで待つ。
+// 少しずつ届く文章を戻す。前から順に、確定できた分だけを元に戻して出す。
+// まだ完成していない置き換え後の言葉（to）の途中は、次の文字が届くまで保留する。
+// 置き換え後の言葉どうしが先頭と末尾で重なっても壊れない。
 function unmasker(pairs) {
-  let raw = '';
-  let shown = '';
-  const step = (end) => { const u = unmaskText(raw.slice(0, end), pairs); const d = u.slice(shown.length); shown = u; return d; };
-  return {
-    push(chunk) {
-      raw += chunk;
-      let safe = raw.length;
-      for (const [, to] of pairs) {
-        for (let k = Math.min(to.length - 1, raw.length); k > 0; k--) {
-          if (to.startsWith(raw.slice(raw.length - k))) { safe = Math.min(safe, raw.length - k); break; }
-        }
-      }
-      return step(safe);
-    },
-    flush() { return step(raw.length); },
+  const tos = [...pairs].sort((p, q) => q[1].length - p[1].length);   // 長い言葉から先に照合（最長一致）
+  const maxTo = Math.max(0, ...tos.map(([, to]) => to.length));
+  let buf = '';
+  const consume = (final) => {
+    let out = '';
+    let i = 0;
+    while (i < buf.length) {
+      const hit = tos.find(([, to]) => buf.startsWith(to, i));
+      if (hit) { out += hit[0]; i += hit[1].length; continue; }
+      const rest = buf.length - i;
+      if (!final && rest < maxTo && tos.some(([, to]) => to.length > rest && to.startsWith(buf.slice(i)))) break;
+      out += buf[i];
+      i += 1;
+    }
+    buf = buf.slice(i);
+    return out;
   };
+  return { push(chunk) { buf += chunk; return consume(false); }, flush() { return consume(true); } };
 }
+
 async function* unmaskStream(gen, pairs) {
   const text = unmasker(pairs);
   const thought = unmasker(pairs);
@@ -327,8 +331,6 @@ function streamChatRaw(conn, req) {
     } else merged.push({ role: m.role, text: m.text || '', images: [...(m.images || [])] });
   }
   req = { ...req, messages: merged };
-  currentPurpose = req.purpose || '';
-  currentConnName = conn.name || '';
   if (conn.type === 'dummy') return dummy(conn, req);
   if (!conn.apiKey?.trim()) throw new Error('APIキーが入力されていません。歯車のマークの設定 →「接続先」で入力してください。');
   if (!conn.model?.trim()) throw new Error('モデル名が入力されていません。歯車のマークの設定 →「接続先」で入力してください。');
