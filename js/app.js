@@ -2231,7 +2231,9 @@ async function loadAll() {
   const have = new Set(S.settings.inserts.map((i) => i.name));
   const added = DEFAULT_INSERTS.filter((i) => !seen.has(i.name) && !have.has(i.name));
   if (added.length) S.settings.inserts.push(...added.map((i) => ({ id: uid(), ...i })));
+  const seenChanged = DEFAULT_INSERTS.some((i) => !(S.settings.presetsSeen || []).includes(i.name));
   S.settings.presetsSeen = DEFAULT_INSERTS.map((i) => i.name);
+  if (added.length || seenChanged) await saveSettings();
   if (added.length) setTimeout(() => toast(`差し込みに新しい見本が増えました：${added.map((i) => i.name).join('、')}`), 1200);
   S.settings.summary = { connId: '', model: '', auto: false, threshold: 40, keep: 10, ...settings?.summary };
   applyUi();
