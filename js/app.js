@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned } from './api.js';
+import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
@@ -382,7 +382,7 @@ function openNetLog() {
       h('span', { class: 'when', text: `${day(e.at)} ${tm(e.at)}` }),
       h('span', { class: 'st', text: String(e.status) }),
       h('span', { class: 'what', text: `${e.purpose}・${e.model}` }),
-      h('span', { class: 'where', text: `${e.conn ? `${e.conn}・` : ''}${e.host}${e.project ? `・プロジェクト ${e.project}` : ''}・${e.kb}KB・${(e.ms / 1000).toFixed(1)}秒` })))),
+      h('span', { class: 'where', text: `${e.conn ? `${e.conn}・` : ''}${e.host}${e.project ? `・プロジェクト ${e.project}` : ''}${e.masked ? `・伏せ字${e.masked}件` : ''}・${e.kb}KB・${(e.ms / 1000).toFixed(1)}秒` })))),
     !list.length && h('p', { class: 'hint', text: 'まだ記録がありません。' }),
     h('div', { class: 'btnrow' }, h('button', { text: '記録を消す', onclick: () => { clearNetLog(); openNetLog(); } })),
   );
@@ -1850,6 +1850,28 @@ function select(obj, key, options, save, after) {
 
 const testResults = new Map();   // 接続テストの結果（画面を描き直しても残す）
 
+// 伏せ字の辞書
+function maskCard() {
+  const list = (S.settings.masks ||= []);
+  const save = () => { setMasks(list); saveSettings(); };
+  const tryIn = h('textarea', { placeholder: '試しに文章を入れると、AIに送られる形が下に出ます。', rows: 2 });
+  const tryOut = h('div', { class: 'result' });
+  tryIn.addEventListener('input', () => { tryOut.textContent = tryIn.value ? `送られる文章：\n${maskText(tryIn.value)}` : ''; });
+  const row = (x) => h('div', { class: `maskrow ${x.on === false ? 'off' : ''}` },
+    h('input', { type: 'checkbox', checked: x.on !== false, 'aria-label': '使う', onchange: (e) => { x.on = e.target.checked; save(); renderSettings(); } }),
+    bound(x, 'from', save, { type: 'text', placeholder: '元の言葉' }),
+    h('span', { text: '→' }),
+    bound(x, 'to', save, { type: 'text', placeholder: '置き換える言葉' }),
+    h('button', { class: 'iconbtn', 'aria-label': '消す', onclick: () => { list.splice(list.indexOf(x), 1); save(); renderSettings(); } }, icon('trash')));
+  return h('details', { class: 'card', open: S.openCard === 'masks', ontoggle: (e) => { if (e.target.open) S.openCard = 'masks'; } },
+    h('summary', { text: `伏せ字（送る前に置き換える言葉）${list.filter((x) => x.on !== false && x.from && x.to).length ? `・${list.filter((x) => x.on !== false && x.from && x.to).length}件` : ''}` }),
+    h('p', { class: 'hint', text: '実名・顧客名・社内用語など、AIのサーバーには送りたくない言葉を登録します。送る直前だけ「置き換える言葉」に差し替え、返ってきた文章は画面に出す前に元の言葉へ戻します。画面・保存・書き出しは元の言葉のままです。すべての接続先と、要約・翻訳・スマホなどにも効きます。' }),
+    h('p', { class: 'hint', text: '置き換える言葉は「佐藤（仮名）」「A社」のような、自然な仮の名前がおすすめです。AIがそのまま使ってくれるので、正しく元に戻りやすくなります。普段の文章に出てくる言葉（「さん」「会社」など）は選ばないでください。画像の中の文字は置き換えません。' }),
+    ...list.map(row),
+    h('div', { class: 'btnrow' }, h('button', { text: '＋ 言葉を追加', onclick: () => { list.push({ id: uid(), from: '', to: '', on: true }); S.openCard = 'masks'; save(); renderSettings(); } })),
+    list.length > 0 && h('div', { class: 'f' }, '試してみる', tryIn, tryOut));
+}
+
 function connCard(c) {
   const isActive = c.id === S.settings.activeConnId;
   const isDummy = c.type === 'dummy';
@@ -2223,6 +2245,7 @@ function renderSettings() {
         S.openCard = c.id;
         saveSettings(); renderSettings();
       } }),
+      maskCard(),
     );
   } else if (S.tab === 'prompts') {
     body.replaceChildren(
@@ -2402,6 +2425,8 @@ async function loadAll() {
   const uiDefaults = S.settings.ui;
   Object.assign(S.settings, settings);
   S.settings.ui = { ...uiDefaults, ...settings?.ui };
+  S.settings.masks ||= [];
+  setMasks(S.settings.masks);
   if (!S.settings.ui.retriesV3) { if (S.settings.ui.retries === '2') S.settings.ui.retries = '3'; S.settings.ui.retriesV3 = true; }
   if (!S.settings.ui.toolStyle) S.settings.ui.toolStyle = S.settings.ui.toolColors === false ? 'plain' : 'theme';
   if (S.settings.lastHeroId === undefined) {

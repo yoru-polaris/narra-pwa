@@ -477,3 +477,6 @@ textarea.tapedit { cursor: pointer; }
 #btnGuide { margin-top: 8px; flex: none; }
 .guide ol { margin: 10px 0 0; padding-left: 1.4em; line-height: 1.7; } .guide ol li { margin-bottom: 4px; }
 .guide .tips { margin: 8px 0 0; padding-left: 1.2em; font-size: 13px; color: var(--sub); line-height: 1.6; }
+.maskrow { display: grid; grid-template-columns: auto 1fr auto 1fr auto; gap: 6px; align-items: center; margin-top: 8px; }
+.maskrow input[type=text] { padding: 6px 8px; font-size: 15px; } .maskrow input[type=checkbox] { width: 20px; height: 20px; }
+.maskrow.off input[type=text] { opacity: .5; } .maskrow .iconbtn { min-width: 34px; padding: 2px; } .maskrow .ic { margin: 0; }

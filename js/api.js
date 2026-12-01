@@ -89,6 +89,7 @@ async function post(url, headers, body, signal) {
   const entry = {
     at: Date.now(), purpose: currentPurpose || '返事', conn: currentConnName,
     project: /projects\/([\w.-]+)\//.exec(u.pathname)?.[1] || '',
+    masked: maskPairs.length,
     host: u.host.replace('generativelanguage.googleapis.com', 'AI Studio').replace(/aiplatform(\.\w+\.rep)?\.googleapis\.com|[\w-]+-aiplatform\.googleapis\.com/, (h) => `Vertex ${/locations\/([\w-]+)/.exec(u.pathname)?.[1] || '（既定）'}`),
     model: body.model || /models\/([\w.-]+):/.exec(u.pathname)?.[1] || '',
     kb: Math.round(text.length / 1024),
@@ -251,7 +252,70 @@ async function* dummy(conn, { messages, signal, json, sample }) {
   }
 }
 
+// ---------- 伏せ字（送る前に置き換え、受け取ったら戻す） ----------
+// 辞書の「元の言葉 → 置き換える言葉」を、AIに送る直前だけ置き換える。返ってきた文章は、画面に出す前に元へ戻す。
+// 画面・保存・書き出しは元の言葉のまま。置き換えるのは送る文章だけ（画像の中の文字は対象外）。
+let maskPairs = [];
+export function setMasks(list) {
+  maskPairs = (list || []).filter((x) => x.on !== false && x.from?.trim() && x.to?.trim() && x.from.trim() !== x.to.trim())
+    .map((x) => [x.from.trim(), x.to.trim()]);
+}
+const byLen = (i) => (p, q) => q[i].length - p[i].length;
+export function maskText(text, pairs = maskPairs) {
+  let t = text || '';
+  for (const [from, to] of [...pairs].sort(byLen(0))) t = t.split(from).join(to);
+  return t;
+}
+function unmaskText(text, pairs) {
+  let t = text || '';
+  for (const [from, to] of [...pairs].sort(byLen(1))) t = t.split(to).join(from);
+  return t;
+}
+// 少しずつ届く文章を戻す。置き換えた言葉が途中で切れて届くことがあるので、切れていそうな末尾は次まで待つ。
+function unmasker(pairs) {
+  let raw = '';
+  let shown = '';
+  const step = (end) => { const u = unmaskText(raw.slice(0, end), pairs); const d = u.slice(shown.length); shown = u; return d; };
+  return {
+    push(chunk) {
+      raw += chunk;
+      let safe = raw.length;
+      for (const [, to] of pairs) {
+        for (let k = Math.min(to.length - 1, raw.length); k > 0; k--) {
+          if (to.startsWith(raw.slice(raw.length - k))) { safe = Math.min(safe, raw.length - k); break; }
+        }
+      }
+      return step(safe);
+    },
+    flush() { return step(raw.length); },
+  };
+}
+async function* unmaskStream(gen, pairs) {
+  const text = unmasker(pairs);
+  const thought = unmasker(pairs);
+  for await (const ev of gen) {
+    const out = { ...ev };
+    if (ev.text) out.text = text.push(ev.text);
+    if (ev.thought) out.thought = thought.push(ev.thought);
+    if (out.text === '') delete out.text;
+    if (out.thought === '') delete out.thought;
+    if (Object.keys(out).length) yield out;
+  }
+  const t = text.flush();
+  const th = thought.flush();
+  if (t || th) yield { ...(t ? { text: t } : {}), ...(th ? { thought: th } : {}) };
+}
+
 export function streamChat(conn, req) {
+  const pairs = maskPairs;
+  if (pairs.length) {
+    const gen = streamChatRaw(conn, { ...req, system: maskText(req.system || '', pairs), messages: req.messages.map((m) => ({ ...m, text: maskText(m.text || '', pairs) })) });
+    return unmaskStream(gen, pairs);
+  }
+  return streamChatRaw(conn, req);
+}
+
+function streamChatRaw(conn, req) {
   if (!conn) throw new Error('接続先がありません。歯車のマークの設定 →「接続先」で追加してください。');
   const merged = [];
   for (const m of req.messages) {
