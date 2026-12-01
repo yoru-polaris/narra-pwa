@@ -474,3 +474,6 @@ textarea.tapedit { cursor: pointer; }
 .refrow .modes { display: flex; gap: 6px; padding-left: 34px; }
 .refrow .modes button { font-size: 13px; padding: 3px 12px; border-radius: 999px; }
 .refrow .modes button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
+#btnGuide { margin-top: 8px; flex: none; }
+.guide ol { margin: 10px 0 0; padding-left: 1.4em; line-height: 1.7; } .guide ol li { margin-bottom: 4px; }
+.guide .tips { margin: 8px 0 0; padding-left: 1.2em; font-size: 13px; color: var(--sub); line-height: 1.6; }

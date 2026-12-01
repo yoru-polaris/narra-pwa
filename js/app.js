@@ -2,6 +2,7 @@ import { db, uid } from './db.js';
 import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
+import { GUIDE, GUIDE_PROMPTS } from './guide.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -1025,6 +1026,26 @@ async function jumpTo(m, q) {
   el.classList.add('found');
   setTimeout(() => el.classList.remove('found'), 2200);
   S.lastFind = q;
+}
+
+// ---------- 使い方 ----------
+async function addGuidePrompt(key) {
+  const g = GUIDE_PROMPTS[key];
+  if (S.prompts.some((p) => p.name === g.name)) { toast(`「${g.name}」はもう入っています`); return; }
+  const p = { id: uid(), name: g.name, text: g.text, createdAt: Date.now() };
+  S.prompts.push(p);
+  await db.put('prompts', p);
+  toast(`プロンプト「${g.name}」を追加しました（この話の設定で選べます）`);
+}
+
+function openGuide() {
+  $('#sheetTitle').textContent = '使い方';
+  $('#sheetBody').replaceChildren(...GUIDE.map((g) => h('details', { class: 'card guide' },
+    h('summary', { text: g.title }),
+    h('ol', {}, g.steps.map((t) => h('li', { text: t }))),
+    g.tips?.length && h('ul', { class: 'tips' }, g.tips.map((t) => h('li', { text: t }))),
+    g.prompt && h('div', { class: 'btnrow' }, h('button', { text: `プロンプト「${GUIDE_PROMPTS[g.prompt].name}」を追加`, onclick: () => addGuidePrompt(g.prompt) })))));
+  show('#sheet');
 }
 
 function openStartSheet() {
@@ -2458,6 +2479,7 @@ $('#btnAttach').addEventListener('click', () => {
 $('#btnDrawer').addEventListener('click', openDrawer);
 $('#chatSearch').addEventListener('input', (e) => searchChats(e.target.value));
 $('#btnStartWith').addEventListener('click', openStartSheet);
+$('#btnGuide').addEventListener('click', openGuide);
 $('#chatPerson').addEventListener('change', (e) => { chatPerson = e.target.value; openDrawer(true); });
 $('#btnNewChat').addEventListener('click', async () => { await openChat(blankChat()); closePanels(); });
 $('#btnSettings').addEventListener('click', () => openSettings());
