@@ -124,6 +124,7 @@ const CHAR_TYPES = { char: '登場人物', hero: '主人公（自分が演じる
 // チャットの種類。種類ごとに「この話の設定」の並びと、AIへの決まりが変わる。
 const KINDS = {
   story: { name: '物語', desc: 'いつものロールプレイ・小説。主人公と相手役を選んで進めます。' },
+  plain: { name: 'ふつうのチャット', desc: '設定なしで、普通にAIと話します。用意したプロンプトを選んで付けることもできます。' },
   group: { name: 'グループ会話', desc: '何人かを同じ場に集めます。主人公カードも参加者にでき、別の話を経た状態の人物も呼べます。' },
   consult: { name: '相談', desc: 'キャラや話について作者目線で相談します。ロールプレイはしません。' },
 };
@@ -209,8 +210,9 @@ function buildSystem(chat, recentText, summaryText, refsText = '', opts = {}) {
   const parts = [];
   if (!opts.forExport) {
     // 相談では、選んだプロンプトを「資料」と取り違えないよう、守ってほしい指示として見出しを付ける
-    if (kind === 'consult') parts.push(GUIDE_PROMPTS.consult.text, promptText && `# この相談で守ってほしいこと（作者からの指示。資料ではありません）\n\n${promptText}`);
-    else if (kind === 'group') parts.push(promptText, !promptText.includes(GUIDE_PROMPTS.group.text.split('\n')[0]) && `# グループ会話の決まり\n${GUIDE_PROMPTS.group.text}`);
+    const auto = chat.autoRules !== false;   // 相談・グループ会話の決まりを自動で入れるか
+    if (kind === 'consult') parts.push(auto && GUIDE_PROMPTS.consult.text, promptText && (auto ? `# この相談で守ってほしいこと（作者からの指示。資料ではありません）\n\n${promptText}` : promptText));
+    else if (kind === 'group') parts.push(promptText, auto && !promptText.includes(GUIDE_PROMPTS.group.text.split('\n')[0]) && `# グループ会話の決まり\n${GUIDE_PROMPTS.group.text}`);
     else parts.push(promptText);
   }
   const loaded = [];
@@ -232,11 +234,11 @@ function buildSystem(chat, recentText, summaryText, refsText = '', opts = {}) {
   ];
   const docs = cards.filter((c) => c.type === 'doc').map((c) => block(c));
   if (world.length) parts.push(`# 世界設定\n\n${world.join('\n\n')}`);
-  if (hero && kind !== 'consult') parts.push(`# 主人公（ユーザーが演じる・語る人物）\n\n## ${hero.name}\n${hero.text}`.trim());
+  if (hero && kind !== 'consult' && kind !== 'plain') parts.push(`# 主人公（ユーザーが演じる・語る人物）\n\n## ${hero.name}\n${hero.text}`.trim());
   if (people.length) parts.push(`${kind === 'consult' ? '# 見てほしいキャラクター（資料）' : kind === 'group' ? '# この場にいる登場人物' : '# 登場人物'}\n\n${people.join('\n\n')}`);
   if (docs.length) parts.push(`# 資料\n\n${docs.join('\n\n')}`);
   if (refsText) parts.push(`# ${kind === 'consult' ? '読んでほしい話（資料）' : 'ほかの話（読ませた資料。このチャットとは別の物語です）'}\n\n${refsText}`);
-  if (chat.note?.trim()) parts.push(`# ${kind === 'group' ? '場の状況' : kind === 'consult' ? '相談の前提' : '今回の話'}\n\n${chat.note.trim()}`);
+  if (chat.note?.trim()) parts.push(`# ${{ group: '場の状況', consult: '相談の前提', plain: '前提' }[kind] || '今回の話'}\n\n${chat.note.trim()}`);
   if (summaryText) parts.push(`# これまでのあらすじ\n\n${summaryText.trim()}`);
   return { system: fillNames(chat, parts.filter(Boolean).join('\n\n')), loaded };
 }
@@ -245,11 +247,12 @@ function buildSystem(chat, recentText, summaryText, refsText = '', opts = {}) {
 // 開いているチャットがなければ、最後に選んだものを使う。種類が違うときは、主人公と人物は引き継がない。
 function blankChat(kind = 'story') {
   const from = S.chat && kindOf(S.chat) === kind ? normalizeChat(S.chat) : null;
-  const promptIds = from ? promptIdsOf(from) : kind === 'story' ? (S.settings.lastPromptIds || [S.settings.lastPromptId]).filter((id) => promptOf(id)) : [];
+  const remembered = S.settings.lastPromptsByKind?.[kind] || (kind === 'story' ? S.settings.lastPromptIds || [S.settings.lastPromptId] : []);
+  const promptIds = (from ? promptIdsOf(from) : remembered).filter((id) => promptOf(id));
   const charIds = (from ? from.charIds || [] : kind === 'story' ? S.settings.lastCharIds || [] : [])
     .filter((id) => S.chars.some((c) => c.id === id && (kind !== 'story' || c.type !== 'hero')));
   const lastHero = from ? from.heroId : kind === 'story' ? S.settings.lastHeroId : null;
-  const heroId = S.chars.some((c) => c.id === lastHero && c.type === 'hero') && !charIds.includes(lastHero) ? lastHero : null;   // この話だけの主人公は引き継がない
+  const heroId = kind !== 'plain' && kind !== 'consult' && S.chars.some((c) => c.id === lastHero && c.type === 'hero') && !charIds.includes(lastHero) ? lastHero : null;   // この話だけの主人公は引き継がない
   return { id: uid(), kind, title: '', promptIds, promptId: promptIds[0] || null, charIds, heroId, createdAt: Date.now(), updatedAt: Date.now(), leafId: null };
 }
 
@@ -571,7 +574,7 @@ function render() {
   $('#connTag').hidden = !several;
   $('#connTag').textContent = several ? (activeConn().name || '').slice(0, 5) : '';
   const heroNow = heroOf(S.chat);
-  $('#heroChip span').textContent = kindOf(S.chat) === 'consult' ? '相談' : heroNow?.name || (kindOf(S.chat) === 'group' ? 'グループ' : '主人公なし');
+  $('#heroChip span').textContent = kindOf(S.chat) === 'consult' ? '相談' : kindOf(S.chat) === 'plain' ? 'ふつう' : heroNow?.name || (kindOf(S.chat) === 'group' ? 'グループ' : '主人公なし');
   $('#heroChip img').hidden = !iconUrl(heroNow?.card);
   $('#heroChip svg').style.display = iconUrl(heroNow?.card) ? 'none' : '';
   if (iconUrl(heroNow?.card)) $('#heroChip img').src = iconUrl(heroNow.card);
@@ -879,7 +882,7 @@ function storyPath(chat, msgs) {
 }
 // 話し手の名前つきの本文。useSummary なら、要約済みの部分はあらすじに置き換える。
 function storyText(chat, path, { useSummary = false, assistant = '語り・相手役' } = {}) {
-  const hero = heroOf(normalizeChat(chat))?.name || (kindOf(chat) === 'consult' ? '作者' : '主人公');
+  const hero = heroOf(normalizeChat(chat))?.name || { consult: '作者', plain: 'ユーザー' }[kindOf(chat)] || '主人公';
   const cut = useSummary ? summaryCut(chat, [...path, {}]) : 0;   // 最後のメッセージまで要約済みでも、あらすじを使う
   return [
     cut && `# これまでのあらすじ\n${chat.summary.text}`,
@@ -1094,16 +1097,46 @@ async function newThread(parent) {
 function openNewChat() {
   $('#sheetTitle').textContent = '新しいチャット';
   $('#sheetBody').replaceChildren(
-    ...Object.entries(KINDS).map(([k, v]) => h('div', { class: 'row kindrow' }, h('button', { class: 'plain', onclick: () => newChatOf(k) },
+    ...Object.entries(KINDS).map(([k, v]) => h('div', { class: 'row kindrow' }, h('button', { class: 'plain', onclick: () => (k === 'plain' ? openPlainStart() : newChatOf(k)) },
       h('strong', { text: v.name }), h('small', { text: v.desc })))),
     h('p', { class: 'hint', text: '種類は、あとから「この話の設定」でも変えられます。' }),
   );
   show('#sheet');
 }
 
-async function newChatOf(kind) {
-  await openChat(blankChat(kind));
-  if (kind === 'story') closePanels(); else openSetup();
+async function newChatOf(kind, promptIds) {
+  const chat = blankChat(kind);
+  if (promptIds) Object.assign(chat, { promptIds, promptId: promptIds[0] || null });
+  await openChat(chat);
+  if (kind === 'story' || kind === 'plain') closePanels(); else openSetup();
+}
+
+// ふつうのチャット：使うプロンプトをその場で選んで始める（なしでもよい）。前回の選び方を覚えておく。
+function openPlainStart() {
+  if (!S.prompts.length) { newChatOf('plain', []); return; }
+  let chosen = (S.settings.lastPromptsByKind?.plain || []).filter((id) => promptOf(id));
+  const start = async (list) => {
+    (S.settings.lastPromptsByKind ||= {}).plain = [...list];
+    await saveSettings();
+    await newChatOf('plain', list);
+  };
+  const draw = () => {
+    $('#sheetTitle').textContent = 'ふつうのチャット';
+    $('#sheetBody').replaceChildren(
+      h('p', { class: 'hint', text: '付けたいプロンプトを選んでください。いくつでも組み合わせられ、選んだ順に送ります。何も選ばなければ、設定なしの普通のチャットです。' }),
+      ...S.prompts.map((p) => {
+        const on = chosen.includes(p.id);
+        return h('div', { class: `row pick ${on ? 'on' : ''}` }, h('button', { class: 'plain withic', onclick: () => { chosen = on ? chosen.filter((x) => x !== p.id) : [...chosen, p.id]; draw(); } },
+          icon(on ? 'boxOn' : 'boxOff'), h('span', { text: p.name || '（名前なし）' }), on && h('small', { class: 'tag', text: `${chosen.indexOf(p.id) + 1}` })));
+      }),
+      h('div', { class: 'btnrow' },
+        h('button', { class: 'primary', text: chosen.length ? `この${chosen.length}つで始める` : 'プロンプトなしで始める', onclick: () => start(chosen) }),
+        chosen.length && h('button', { text: 'なしで始める', onclick: () => start([]) }),
+        h('button', { text: '戻る', onclick: openNewChat })),
+    );
+  };
+  draw();
+  show('#sheet');
 }
 
 function openChatMenu() {
@@ -1889,7 +1922,7 @@ function openSetup() {
   // 種類
   const setKind = (k) => {
     chat.kind = k;
-    if (k === 'consult') chat.heroId = null;
+    if (k === 'consult' || k === 'plain') chat.heroId = null;
     if (k === 'story') chat.charIds = (chat.charIds || []).filter((id) => S.chars.find((c) => c.id === id)?.type !== 'hero');
     again();
   };
@@ -1969,15 +2002,46 @@ function openSetup() {
   const setPrompts = (list) => {
     chat.promptIds = list;
     chat.promptId = list[0] || null;
+    (S.settings.lastPromptsByKind ||= {})[kind] = [...list];
     if (kind === 'story') { S.settings.lastPromptIds = [...list]; S.settings.lastPromptId = chat.promptId; }
     again();
   };
   const chosen = promptIdsOf(chat);
   const togglePrompt = (id) => setPrompts(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
-  const promptHint = { story: '', group: 'グループ会話の決まり（全員を毎回喋らせない、主人公の台詞を書かない、など）は自動で足されます。いつものロールプレイ用のプロンプトを選んでおけば十分です。', consult: '相談の決まり（ロールプレイしない、率直に指摘する、など）は自動で入ります。説明の仕方や口調など、この相談で守ってほしいことがあれば、それを書いたプロンプトを選んでください（資料ではなく指示として渡します）。' }[kind];
+  const promptHint = { story: '', plain: '', group: 'グループ会話の決まり（全員を毎回喋らせない、主人公の台詞を書かない、など）は自動で足されます。いつものロールプレイ用のプロンプトを選んでおけば十分です。', consult: '相談の決まり（ロールプレイしない、率直に指摘する、など）は自動で入ります。説明の仕方や口調など、この相談で守ってほしいことがあれば、それを書いたプロンプトを選んでください（資料ではなく指示として渡します）。' }[kind];
 
-  const noteLabel = { story: '今回の話', group: '場の状況', consult: '相談の前提（任意）' }[kind];
-  const notePh = { story: 'このチャットだけの設定や、話の始まり。\n例: 文化祭の前日。二人がけんかするところから始める。', group: '集まった場所や状況。\n例: 二つの世界が交わった夜の酒場。全員、相手が別の世界の自分たちだと気づいている。', consult: '何を相談したいか、前提にしてほしいこと。\n例: Aルートを本筋にするか迷っている。' }[kind];
+  const noteLabel = { story: '今回の話', plain: '前提（任意）', group: '場の状況', consult: '相談の前提（任意）' }[kind];
+  const notePh = { plain: 'いつも前提にしてほしいこと。\n例: 私は小説を書いています。答えは短めに。', story: 'このチャットだけの設定や、話の始まり。\n例: 文化祭の前日。二人がけんかするところから始める。', group: '集まった場所や状況。\n例: 二つの世界が交わった夜の酒場。全員、相手が別の世界の自分たちだと気づいている。', consult: '何を相談したいか、前提にしてほしいこと。\n例: Aルートを本筋にするか迷っている。' }[kind];
+
+  const autoToggle = (kind === 'group' || kind === 'consult') && h('label', { class: 'chk' },
+    h('input', { type: 'checkbox', checked: chat.autoRules !== false, onchange: (e) => { chat.autoRules = e.target.checked; again(); } }),
+    kind === 'group' ? 'グループ会話の決まりを自動で入れる' : '相談の決まりを自動で入れる（オフにすると、選んだプロンプトだけを送ります）');
+  const promptPart = [
+    head('プロンプト'),
+    chat.autoRules !== false && promptHint && none(promptHint),
+    autoToggle,
+    none('いくつでも組み合わせられます。選んだ順に送ります（右の番号）。'),
+    ...S.prompts.map((p) => row(chosen.includes(p.id), 'box', p.name || '（名前なし）', () => togglePrompt(p.id), null, chosen.includes(p.id) ? `${chosen.indexOf(p.id) + 1}` : '')),
+    !S.prompts.length && none('まだありません。'),
+  ];
+  if (kind === 'plain') {
+    body.replaceChildren(...[
+      ...kindPart,
+      ...promptPart,
+      head(noteLabel),
+      field('', bound(chat, 'note', saveChatOnly, { 'data-title': noteLabel, placeholder: notePh }, 'textarea')),
+      head('資料'),
+      ...cardRows(S.chars.filter((c) => c.type === 'doc'), 'まだありません。'),
+      h('details', { class: 'more', open: !!(chat.refs || []).length },
+        h('summary', { text: `ほかの話を読ませる${(chat.refs || []).length ? `（${chat.refs.length}件）` : ''}` }), ...refsPart),
+      h('div', { class: 'btnrow', style: 'margin-top:18px' },
+        h('button', { text: 'プロンプトを編集する', onclick: () => openSettings('prompts') }),
+        h('button', { text: '資料を作る・編集する', onclick: () => openSettings('chars') })),
+    ].flat().filter(Boolean));
+    show('#setup');
+    body.scrollTop = keep;
+    return;
+  }
 
   body.replaceChildren(...[
     ...kindPart,
@@ -1998,11 +2062,7 @@ function openSetup() {
         ...refsPart),
     head(noteLabel),
     field('', bound(chat, 'note', saveChatOnly, { 'data-title': noteLabel, placeholder: notePh }, 'textarea')),
-    head('プロンプト'),
-    promptHint && none(promptHint),
-    none('いくつでも組み合わせられます。選んだ順に送ります（右の番号）。'),
-    ...S.prompts.map((p) => row(chosen.includes(p.id), 'box', p.name || '（名前なし）', () => togglePrompt(p.id), null, chosen.includes(p.id) ? `${chosen.indexOf(p.id) + 1}` : '')),
-    !S.prompts.length && none('まだありません。'),
+    ...promptPart,
     h('div', { class: 'btnrow', style: 'margin-top:18px' },
       h('button', { text: 'カードを作る・編集する', onclick: () => openSettings('chars') }),
       h('button', { text: 'プロンプトを編集する', onclick: () => openSettings('prompts') })),
@@ -2886,7 +2946,7 @@ $('#chatPerson').addEventListener('change', (e) => { chatPerson = e.target.value
 $('#btnNewChat').addEventListener('click', openNewChat);
 $('#btnSettings').addEventListener('click', () => openSettings());
 $('#btnSetup').addEventListener('click', openSetup);
-$('#heroChip').addEventListener('click', () => (kindOf(S.chat) === 'consult' ? openSetup() : openHeroSheet()));
+$('#heroChip').addEventListener('click', () => (['consult', 'plain'].includes(kindOf(S.chat)) ? openSetup() : openHeroSheet()));
 $('#modelChip').addEventListener('click', openModelSheet);
 // ---------- 読むモード ----------
 // 上部・入力欄・操作ボタンを隠して本文だけにする。出入りしても、読んでいる位置を保つ。
