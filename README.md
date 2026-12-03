@@ -69,7 +69,7 @@ iPhone の Safari でホーム画面に追加して使う、**自分専用**の�
 
 ### 主なフィールド
 
-**チャット**：`kind`（`story`／`group`／`consult`。なければ `story`） `parentChatId`（相談スレッドの元の話） `charNotes`（この話での人物の変化：カード id → 文章） `guests`（別の話を経た状態で呼んだ人物：`cardId` `from` `label` `story`） `refs`（読ませるほかの話） `title` `promptId` `heroId`（主人公カードの id／`'custom'`／`null`） `heroCustom`（この話だけの主人公） `charIds`（登場人物・世界設定・資料のカード） `note`（今回の話） `summary`（あらすじ：`text` と `uptoId`） `summaryOn` `peeks`（スマホをのぞいた記録） `pinned` `leafId` `deletedAt`（ゴミ箱） `createdAt` `updatedAt`
+**チャット**：`kind`（`story`／`group`／`consult`。なければ `story`） `parentChatId`（相談スレッドの元の話） `charNotes`（この話での人物の変化：カード id → 文章） `guests`（別の話を経た状態で呼んだ人物：`cardId` `from` `label` `story`） `refs`（読ませるほかの話） `title` `promptIds`（使うプロンプト。選んだ順。以前の形式の `promptId` も読む） `heroId`（主人公カードの id／`'custom'`／`null`） `heroCustom`（この話だけの主人公） `charIds`（登場人物・世界設定・資料のカード） `note`（今回の話） `summary`（あらすじ：`text` と `uptoId`） `summaryOn` `peeks`（スマホをのぞいた記録） `pinned` `leafId` `deletedAt`（ゴミ箱） `createdAt` `updatedAt`
 
 **メッセージ**：`chatId` `parentId` `role`（`user`／`assistant`） `text` `thought`（思考） `thoughtJa`（その訳） `files`（添付）／`filesRef`（添付を持つ別メッセージの id） `side`（番外） `label`（枝の名前） `collapsed` `usage`（トークン数） `model` `modelId` `notice` `loaded`（読み込んだ詳細） `deletedAt` `trashGroup`
 

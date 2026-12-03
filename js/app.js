@@ -106,6 +106,9 @@ function applyUi() {
 }
 
 const promptOf = (id) => S.prompts.find((p) => p.id === id);
+// このチャットで使うプロンプト（いくつでも。選んだ順）。以前の形式（promptId 1つ）も読む。
+const promptIdsOf = (chat) => (chat?.promptIds || (chat?.promptId ? [chat.promptId] : [])).filter((id) => promptOf(id));
+const promptsOf = (chat) => promptIdsOf(chat).map(promptOf);
 
 const DEFAULT_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon'];
 
@@ -202,10 +205,11 @@ function summaryCut(chat, path) {
 // システムプロンプトの組み立て。opts.forExport のときは、プロンプトと種類ごとの決まりを外し、詳細をすべて入れる（AIに読ませる書き出し用）。
 function buildSystem(chat, recentText, summaryText, refsText = '', opts = {}) {
   const kind = kindOf(chat);
-  const promptText = opts.forExport ? '' : promptOf(chat.promptId)?.text || '';
+  const promptText = opts.forExport ? '' : promptsOf(chat).map((p) => p.text?.trim()).filter(Boolean).join('\n\n');
   const parts = [];
   if (!opts.forExport) {
-    if (kind === 'consult') parts.push(GUIDE_PROMPTS.consult.text, promptText);
+    // 相談では、選んだプロンプトを「資料」と取り違えないよう、守ってほしい指示として見出しを付ける
+    if (kind === 'consult') parts.push(GUIDE_PROMPTS.consult.text, promptText && `# この相談で守ってほしいこと（作者からの指示。資料ではありません）\n\n${promptText}`);
     else if (kind === 'group') parts.push(promptText, !promptText.includes(GUIDE_PROMPTS.group.text.split('\n')[0]) && `# グループ会話の決まり\n${GUIDE_PROMPTS.group.text}`);
     else parts.push(promptText);
   }
@@ -241,13 +245,12 @@ function buildSystem(chat, recentText, summaryText, refsText = '', opts = {}) {
 // 開いているチャットがなければ、最後に選んだものを使う。種類が違うときは、主人公と人物は引き継がない。
 function blankChat(kind = 'story') {
   const from = S.chat && kindOf(S.chat) === kind ? normalizeChat(S.chat) : null;
-  const lastPrompt = from ? from.promptId : kind === 'story' ? S.settings.lastPromptId : null;
-  const promptId = promptOf(lastPrompt) ? lastPrompt : null;
+  const promptIds = from ? promptIdsOf(from) : kind === 'story' ? (S.settings.lastPromptIds || [S.settings.lastPromptId]).filter((id) => promptOf(id)) : [];
   const charIds = (from ? from.charIds || [] : kind === 'story' ? S.settings.lastCharIds || [] : [])
     .filter((id) => S.chars.some((c) => c.id === id && (kind !== 'story' || c.type !== 'hero')));
   const lastHero = from ? from.heroId : kind === 'story' ? S.settings.lastHeroId : null;
   const heroId = S.chars.some((c) => c.id === lastHero && c.type === 'hero') && !charIds.includes(lastHero) ? lastHero : null;   // この話だけの主人公は引き継がない
-  return { id: uid(), kind, title: '', promptId, charIds, heroId, createdAt: Date.now(), updatedAt: Date.now(), leafId: null };
+  return { id: uid(), kind, title: '', promptIds, promptId: promptIds[0] || null, charIds, heroId, createdAt: Date.now(), updatedAt: Date.now(), leafId: null };
 }
 
 // ---------- 会話の木 ----------
@@ -1962,8 +1965,16 @@ function openSetup() {
   ];
 
   // プロンプト（1つ）
-  const setPrompt = (id) => { chat.promptId = id; if (kind === 'story') S.settings.lastPromptId = id; again(); };
-  const promptHint = { story: '', group: 'グループ会話の決まり（全員を毎回喋らせない、主人公の台詞を書かない、など）は自動で足されます。いつものロールプレイ用のプロンプトを選んでおけば十分です。', consult: '相談の決まり（ロールプレイしない、率直に指摘する、など）は自動で入ります。ふつうは「なし」のままで大丈夫です。' }[kind];
+  // いくつでも選べる。選んだ順に送る（promptId は以前の形式との互換のため、先頭を入れておく）
+  const setPrompts = (list) => {
+    chat.promptIds = list;
+    chat.promptId = list[0] || null;
+    if (kind === 'story') { S.settings.lastPromptIds = [...list]; S.settings.lastPromptId = chat.promptId; }
+    again();
+  };
+  const chosen = promptIdsOf(chat);
+  const togglePrompt = (id) => setPrompts(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
+  const promptHint = { story: '', group: 'グループ会話の決まり（全員を毎回喋らせない、主人公の台詞を書かない、など）は自動で足されます。いつものロールプレイ用のプロンプトを選んでおけば十分です。', consult: '相談の決まり（ロールプレイしない、率直に指摘する、など）は自動で入ります。説明の仕方や口調など、この相談で守ってほしいことがあれば、それを書いたプロンプトを選んでください（資料ではなく指示として渡します）。' }[kind];
 
   const noteLabel = { story: '今回の話', group: '場の状況', consult: '相談の前提（任意）' }[kind];
   const notePh = { story: 'このチャットだけの設定や、話の始まり。\n例: 文化祭の前日。二人がけんかするところから始める。', group: '集まった場所や状況。\n例: 二つの世界が交わった夜の酒場。全員、相手が別の世界の自分たちだと気づいている。', consult: '何を相談したいか、前提にしてほしいこと。\n例: Aルートを本筋にするか迷っている。' }[kind];
@@ -1989,8 +2000,9 @@ function openSetup() {
     field('', bound(chat, 'note', saveChatOnly, { 'data-title': noteLabel, placeholder: notePh }, 'textarea')),
     head('プロンプト'),
     promptHint && none(promptHint),
-    row(!chat.promptId, 'radio', 'なし', () => setPrompt(null)),
-    ...S.prompts.map((p) => row(chat.promptId === p.id, 'radio', p.name || '（名前なし）', () => setPrompt(p.id))),
+    none('いくつでも組み合わせられます。選んだ順に送ります（右の番号）。'),
+    ...S.prompts.map((p) => row(chosen.includes(p.id), 'box', p.name || '（名前なし）', () => togglePrompt(p.id), null, chosen.includes(p.id) ? `${chosen.indexOf(p.id) + 1}` : '')),
+    !S.prompts.length && none('まだありません。'),
     h('div', { class: 'btnrow', style: 'margin-top:18px' },
       h('button', { text: 'カードを作る・編集する', onclick: () => openSettings('chars') }),
       h('button', { text: 'プロンプトを編集する', onclick: () => openSettings('prompts') })),
