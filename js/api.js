@@ -8,6 +8,7 @@ export const CONN_TYPES = {
 };
 
 export const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
 const num = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? undefined : Number(v));
 
@@ -153,7 +154,9 @@ export function vertexUrl(conn, model) {
 
 async function* gemini(conn, { system, messages, signal, json, purpose }) {
   const model = encodeURIComponent(conn.model.trim());
-  const url = conn.type === 'vertex' ? vertexUrl(conn, model) : `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
+  // Gemini（AI Studio）は、接続先URLを指定すれば同じ形式の別の入口（中継など）にもつなげる
+  const googleBase = (conn.geminiBaseUrl || '').trim().replace(/\/+$/, '') || GEMINI_BASE_URL;
+  const url = conn.type === 'vertex' ? vertexUrl(conn, model) : `${googleBase}/models/${model}:streamGenerateContent?alt=sse`;
 
   const generationConfig = {};
   if (json) generationConfig.responseMimeType = 'application/json';

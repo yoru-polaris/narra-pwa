@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
+import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
@@ -2337,6 +2337,7 @@ function connCard(c) {
     field('種類', select(c, 'type', CONN_TYPES, saveSettings, again)),
     !isDummy && field('APIキー', bound(c, 'apiKey', () => { if (c.project && c.projectFor !== keyTag(c.apiKey)) { c.project = ''; c.projectFor = ''; c.projectSrc = ''; const pi = card.querySelector('.projinput'); if (pi) pi.value = ''; } saveSettings(); }, { type: 'password', autocomplete: 'off' }), 'この端末の中だけに保存されます。'),
     !isDummy && !isGemini && field('接続先URL', bound(c, 'baseUrl', saveSettings, { type: 'text', placeholder: DEFAULT_BASE_URL, inputMode: 'url' }), '空欄ならOpenRouterにつなぎます。'),
+    c.type === 'gemini' && field('接続先URL（任意）', bound(c, 'geminiBaseUrl', saveSettings, { type: 'text', placeholder: GEMINI_BASE_URL, inputMode: 'url', autocapitalize: 'off', autocorrect: 'off' }), '空欄なら標準の Google AI Studio につなぎます。同じ形式の別の入口（中継など）を使うときだけ、…/v1beta までを入れます。'),
     !isDummy && h('div', { class: 'f' }, 'モデル（タップで選ぶ。チャット画面上部のモデル名からも切り替えられます）', modelEditor(c, null, again)),
     !isDummy && field('温度（空欄＝おまかせ）', bound(c, 'temperature', saveSettings, { type: 'number', step: '0.1', min: '0', max: '2', inputMode: 'decimal' }), 'Gemini 4 など新しいモデルは温度に対応していません。空欄のままにしてください。古いモデルでは、高いほど自由な文章、低いほど安定した文章になります。'),
     !isDummy && field('最大出力トークン（空欄＝おまかせ）', bound(c, 'maxTokens', saveSettings, { type: 'number', min: '1', inputMode: 'numeric' })),

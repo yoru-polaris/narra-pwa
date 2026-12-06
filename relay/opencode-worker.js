@@ -4,7 +4,7 @@
 //   アプリ → この中継 → https://opencode.ai
 // - 受け付けるのは、自分のアプリ（ALLOWED_ORIGIN）からの呼び出しだけ
 // - 転送先は opencode.ai の /zen/… と /inference/… だけ（他人が勝手に使える中継にしない）
-// - API キーはここに保存しない。アプリから届いたものをそのまま渡すだけ
+// - API キーはここに保存しない。アプリから届いたもの（Authorization か x-goog-api-key）をそのまま渡すだけ
 // - 返事は少しずつ届く形（ストリーム）のまま流す
 
 const ALLOWED_ORIGIN = 'https://yoru-polaris.github.io';
@@ -15,7 +15,7 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, x-goog-api-key',
       'Access-Control-Max-Age': '86400',
       Vary: 'Origin',
     };
@@ -25,16 +25,19 @@ export default {
     const url = new URL(req.url);
     if (!/^\/(zen|inference)\//.test(url.pathname)) return new Response('not found', { status: 404, headers: cors });
 
+    // 送られてきた認証ヘッダーだけを転送する（OpenAI 互換は Authorization、Google 形式は x-goog-api-key）
+    const headers = { 'Content-Type': req.headers.get('Content-Type') || 'application/json' };
+    for (const name of ['Authorization', 'x-goog-api-key']) {
+      const v = req.headers.get(name);
+      if (v) headers[name] = v;
+    }
     const upstream = await fetch(TARGET + url.pathname + url.search, {
       method: req.method,
-      headers: {
-        Authorization: req.headers.get('Authorization') || '',
-        'Content-Type': req.headers.get('Content-Type') || 'application/json',
-      },
+      headers,
       body: req.method === 'POST' ? req.body : undefined,
     });
-    const headers = new Headers(upstream.headers);
-    for (const [k, v] of Object.entries(cors)) headers.set(k, v);
-    return new Response(upstream.body, { status: upstream.status, headers });
+    const out = new Headers(upstream.headers);
+    for (const [k, v] of Object.entries(cors)) out.set(k, v);
+    return new Response(upstream.body, { status: upstream.status, headers: out });
   },
 };
