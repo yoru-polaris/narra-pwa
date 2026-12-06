@@ -36,6 +36,7 @@ iPhone の Safari でホーム画面に追加して使う、**自分専用**の�
 | `js/guide.js` | 「使い方」のページの中身と、そこから追加できるプロンプト |
 | `sw.js` | Service Worker。ネット優先・失敗時にキャッシュ（オフラインでも画面は開ける） |
 | `manifest.json` / `icons/` | PWA の情報とアイコン |
+| `relay/opencode-worker.js` | OpenCode Go 用の中継（Cloudflare Workers に貼って使う。アプリ本体では読み込まない）。OpenCode の API はブラウザから直接呼べないため |
 
 `app.js` の中は `// ---------- ○○ ----------` の見出しで区切っています。
 
