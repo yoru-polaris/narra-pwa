@@ -1919,6 +1919,8 @@ function openSetup() {
     h('button', { class: 'plain withic', onclick }, icon(`${kind2}${on ? 'On' : 'Off'}`), card && avatar(card, 'av sm'), h('span', { text: label }), tag && h('small', { class: 'tag', text: tag })));
   const none = (text) => h('p', { class: 'hint', text });
   const head = (text) => h('h3', { class: 'grouphead', text });
+  // カードの行の右に、そのカードのページを開くボタンを付ける
+  const withOpen = (el, c) => { el.append(h('button', { class: 'iconbtn openpage', 'aria-label': `${c.name || 'カード'}のページを開く`, onclick: () => openSettings('chars', c.id) }, icon('pencil'))); return el; };
 
   // 種類
   const setKind = (k) => {
@@ -1941,7 +1943,7 @@ function openSetup() {
   const heroPart = kind === 'consult' ? [] : [
     head(kind === 'group' ? '主人公（自分もその場にいるとき）' : '主人公'),
     row(!chat.heroId, 'radio', kind === 'group' ? 'なし（自分は見ているだけ）' : 'なし', () => setHero(null)),
-    ...heroes.map((c) => row(chat.heroId === c.id, 'radio', c.name || '（名前なし）', () => setHero(c.id), c, notesOf(chat, c.id) && '変化の記録あり')),
+    ...heroes.map((c) => withOpen(row(chat.heroId === c.id, 'radio', c.name || '（名前なし）', () => setHero(c.id), c, notesOf(chat, c.id) && '変化の記録あり'), c)),
     row(chat.heroId === 'custom', 'radio', 'この話だけの主人公を書く', () => setHero('custom')),
     chat.heroId === 'custom' && h('div', { class: 'card inset' },
       field('名前', bound(custom, 'name', () => { saveChatOnly(); render(); }, { type: 'text', placeholder: '例: タイトロープ' })),
@@ -1971,7 +1973,7 @@ function openSetup() {
   };
   const cardRows = (list, empty) => [
     ...list.flatMap((c) => [
-      row(ids.includes(c.id), 'box', c.name || '（名前なし）', () => toggle(c), c, [c.type === 'hero' && '主人公カード', notesOf(chat, c.id) && '変化の記録あり'].filter(Boolean).join('・')),
+      withOpen(row(ids.includes(c.id), 'box', c.name || '（名前なし）', () => toggle(c), c, [c.type === 'hero' && '主人公カード', notesOf(chat, c.id) && '変化の記録あり'].filter(Boolean).join('・')), c),
       kind !== 'consult' && isPerson(c) && ids.includes(c.id) && h('div', { class: 'subacts' },
         h('button', { text: notesOf(chat, c.id) ? 'この話での変化を見る・直す' : 'この話での変化を書く', onclick: () => editNotes(chat, c, openSetup) })),
     ]),
@@ -2450,9 +2452,8 @@ async function tidyCard(c, btn) {
       keywords: [].concat(json.keywords || []).join('、'), greeting: String(json.greeting || c.greeting || ''),
     };
     S.chars.push(made);
-    S.openCard = made.id;
     await db.put('chars', made);
-    renderSettings();
+    openCharPage(made.id);
     toast('整理したカードを作りました');
   } catch (e) {
     alert(`整理できませんでした。\n${e instanceof SyntaxError ? 'AIの返事が決まった形になっていませんでした。もう一度試すか、別のモデルで試してください。' : e.message}`);
@@ -2461,10 +2462,39 @@ async function tidyCard(c, btn) {
   }
 }
 
-function charCard(c) {
+// ---------- キャラの一覧とページ ----------
+// 歯車 →「キャラ」は一覧だけを出し、押したカードは同じ画面の中で1枚ずつのページとして開く（S.charPage）。
+const firstLine = (t) => (t || '').trim().split('\n')[0].slice(0, 40);
+
+// 一覧の1行
+function charRow(c) {
+  const type = c.type || 'char';
+  return h('div', { class: 'row charrow' }, h('button', { class: 'plain withic', onclick: () => openCharPage(c.id) },
+    avatar(c, 'av') || h('span', { class: 'av blank' }, icon(type === 'world' || type === 'doc' ? 'book' : 'user')),
+    h('span', { class: 'cr' }, h('span', { class: 't', text: c.name || '（名前なし）' }), h('small', { text: firstLine(c.core) || '（まだ何も書いていません）' }))));
+}
+
+function openCharPage(id) {
+  S.charPage = id;
+  renderSettings();
+  $('#settingsBody').scrollTop = 0;
+  $('#settings').scrollTop = 0;
+}
+
+// たたんでおく欄。見出しに、中身の1行目を出す（開かなくても何が入っているか分かる）
+function fold(c, key, title, preview, ...kids) {
+  const el = h('details', { class: 'sec', open: !!S.charOpen?.[`${c.id}:${key}`] },
+    h('summary', {}, h('span', { class: 't', text: title }), h('small', { text: preview || '（なし）' })), ...kids);
+  el.addEventListener('toggle', () => { (S.charOpen ||= {})[`${c.id}:${key}`] = el.open; });
+  return el;
+}
+
+// 1枚ずつのページ
+function charPage(c) {
   const save = () => db.put('chars', c);
   const type = c.type || 'char';
   const simple = type === 'hero' || type === 'doc';
+  const person = type === 'char' || type === 'hero';
   const bgPick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
     if (!bgPick.files[0]) return;
     try { c.bg = await shrinkImage(bgPick.files[0]); await save(); applyBg(); renderSettings(); } catch (e) { alert(`この画像は読み込めませんでした。\n${e.message}`); }
@@ -2473,40 +2503,56 @@ function charCard(c) {
     if (!iconPick.files[0]) return;
     try { c.icon = await shrinkImage(iconPick.files[0], 256); await save(); renderSettings(); render(); } catch (e) { alert(`この画像は読み込めませんでした。\n${e.message}`); }
   } });
-  const card = h('details', { class: 'card', open: S.openCard === c.id },
-    h('summary', { class: 'cardsum' }, avatar(c, 'av sm'), c.name || '（名前なし）'),
-    (type === 'char' || type === 'hero') && h('div', { class: 'iconrow' },
-      avatar(c, 'av lg') || h('span', { class: 'av lg blank' }, icon('user')),
-      h('button', { text: c.icon ? 'アイコンを変える' : 'アイコン画像を選ぶ', onclick: () => iconPick.click() }),
-      c.icon && h('button', { class: 'danger', text: '外す', onclick: async () => { delete c.icon; await save(); renderSettings(); render(); } }),
-      iconPick),
-    field('名前', bound(c, 'name', () => { save(); card.querySelector('summary').lastChild.textContent = c.name || '（名前なし）'; }, { type: 'text' })),
-    field('種類', select(c, 'type', CHAR_TYPES, () => { save(); renderSettings(); })),
-    simple
-      ? field(type === 'doc' ? '本文' : '設定', bound(c, 'core', save, { class: 'big', placeholder: type === 'doc' ? '設定資料やこれまでの本文などを、そのまま貼り付けます。' : '年齢、容姿、性格、立場など。話によって主人公を変えたいときは、カードを複数作って切り替えます。' }, 'textarea'), `これを選んだチャットで、毎回まるごとAIに渡されます。${type === 'doc' ? `（今 ${(c.core || '').length.toLocaleString()} 文字）` : ''}`)
-      : field(type === 'world' ? '基本（いつも読み込む）' : '核（いつも読み込む）', bound(c, 'core', save, { class: 'big', placeholder: type === 'world' ? '世界のあらまし、時代、決まりごとなど。短くまとめます。' : '性格、口調、一人称、外見など。他のアプリ用に書いた設定文を、そのまままるごと貼り付けても大丈夫です。' }, 'textarea'), 'このチャットで使うと決めたら、毎回AIに渡されます。'),
-    !simple && field(type === 'world' ? '詳細（キーワードが出たときだけ読み込む）' : '詳細（名前が出たときだけ読み込む）', bound(c, 'detail', save, { class: 'big', placeholder: type === 'world' ? '地名、組織、用語、歴史など。長くても大丈夫です。' : '過去、人間関係、細かい設定、台詞の例など。長くても大丈夫です。' }, 'textarea'), '直近4つのメッセージに、名前か下のキーワードが出てきたときだけAIに渡されます。'),
-    !simple && field('キーワード（「、」で区切る）', bound(c, 'keywords', save, { type: 'text', placeholder: type === 'world' ? '例: 王都、騎士団、魔法学院' : '例: ひよ、日和、先輩' })),
-    !simple && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.alwaysDetail, onchange: (e) => { c.alwaysDetail = e.target.checked; save(); } }), '詳細もいつも読み込む（名前やキーワードが出なくても）'),
-    type === 'char' && field('始まり方（最初のメッセージ）', bound(c, 'greeting', save, { class: 'big', placeholder: '新しいチャットでこの人物を選ぶと、「この始まり方で始める」ボタンが出ます。空欄なら出ません。' }, 'textarea')),
-    (type === 'char' || type === 'hero') && field('これまでの変化（いつも読み込む）', bound(c, 'growth', save, { class: 'big', placeholder: 'ほかの話を経て変わった性格、深まった過去、関係の変化など。チャット名 →「キャラの変化を記録する」から書き足せます。' }, 'textarea'), 'このカードを使うどのチャットでも、毎回AIに渡されます。'),
-    type === 'char' && h('div', { class: 'f' }, '背景画像（この人物を使うチャットの背景）',
-      h('div', { class: 'btnrow' },
-        h('button', { text: c.bg ? '画像を変える' : '画像を選ぶ', onclick: () => bgPick.click() }),
-        c.bg && h('button', { class: 'danger', text: 'やめる', onclick: async () => { delete c.bg; await save(); applyBg(); renderSettings(); } }),
-        bgPick)),
+  const title = h('strong', { class: 'cptitle', text: c.name || '（名前なし）' });
+  const keys = (c.keywords || '').trim();
+  return [
+    h('div', { class: 'cphead' },
+      h('button', { class: 'plain back', onclick: () => { S.charPage = null; renderSettings(); } }, '‹ 一覧'),
+      title),
+    h('div', { class: 'card charpage' },
+      person && h('div', { class: 'iconrow' },
+        avatar(c, 'av lg') || h('span', { class: 'av lg blank' }, icon('user')),
+        h('div', { class: 'btnrow' },
+          h('button', { text: c.icon ? 'アイコンを変える' : 'アイコン画像を選ぶ', onclick: () => iconPick.click() }),
+          c.icon && h('button', { class: 'danger', text: '外す', onclick: async () => { delete c.icon; await save(); renderSettings(); render(); } })),
+        iconPick),
+      field('名前', bound(c, 'name', () => { save(); title.textContent = c.name || '（名前なし）'; }, { type: 'text' })),
+      field('種類', select(c, 'type', CHAR_TYPES, () => { save(); renderSettings(); })),
+      simple
+        ? field(type === 'doc' ? '本文' : '設定', bound(c, 'core', save, { class: 'big', placeholder: type === 'doc' ? '設定資料やこれまでの本文などを、そのまま貼り付けます。' : '年齢、容姿、性格、立場など。話によって主人公を変えたいときは、カードを複数作って切り替えます。' }, 'textarea'), `これを選んだチャットで、毎回まるごとAIに渡されます。${type === 'doc' ? `（今 ${(c.core || '').length.toLocaleString()} 文字）` : ''}`)
+        : field(type === 'world' ? '基本（いつも読み込む）' : '核（いつも読み込む）', bound(c, 'core', save, { class: 'big', placeholder: type === 'world' ? '世界のあらまし、時代、決まりごとなど。短くまとめます。' : '性格、口調、一人称、外見など。他のアプリ用に書いた設定文を、そのまままるごと貼り付けても大丈夫です。' }, 'textarea'), 'このチャットで使うと決めたら、毎回AIに渡されます。'),
+      !simple && fold(c, 'detail', type === 'world' ? '詳細・キーワード' : '詳細・キーワード', [firstLine(c.detail), keys && `キーワード：${keys}`].filter(Boolean).join('　'),
+        field(type === 'world' ? '詳細（キーワードが出たときだけ読み込む）' : '詳細（名前が出たときだけ読み込む）', bound(c, 'detail', save, { class: 'big', placeholder: type === 'world' ? '地名、組織、用語、歴史など。長くても大丈夫です。' : '過去、人間関係、細かい設定、台詞の例など。長くても大丈夫です。' }, 'textarea'), '直近4つのメッセージに、名前か下のキーワードが出てきたときだけAIに渡されます。'),
+        field('キーワード（「、」で区切る）', bound(c, 'keywords', save, { type: 'text', placeholder: type === 'world' ? '例: 王都、騎士団、魔法学院' : '例: ひよ、日和、先輩' })),
+        h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.alwaysDetail, onchange: (e) => { c.alwaysDetail = e.target.checked; save(); } }), '詳細もいつも読み込む（名前やキーワードが出なくても）')),
+      type === 'char' && fold(c, 'greeting', '始まり方', firstLine(c.greeting),
+        field('始まり方（最初のメッセージ）', bound(c, 'greeting', save, { class: 'big', placeholder: '新しいチャットでこの人物を選ぶと、「この始まり方で始める」ボタンが出ます。空欄なら出ません。' }, 'textarea'))),
+      person && fold(c, 'growth', 'これまでの変化（どの話でも）', firstLine(c.growth),
+        field('これまでの変化（いつも読み込む）', bound(c, 'growth', save, { class: 'big', placeholder: 'ほかの話を経て変わった性格、深まった過去、関係の変化など。チャット名 →「キャラの変化を記録する」から書き足せます。' }, 'textarea'), 'このカードを使うどのチャットでも、毎回AIに渡されます。話ごとの変化は、それぞれのチャットに記録されます。')),
+      type === 'char' && fold(c, 'bg', '背景画像', c.bg ? '設定済み' : '',
+        h('div', { class: 'hint', text: 'この人物を使うチャットの背景になります。' }),
+        h('div', { class: 'btnrow' },
+          h('button', { text: c.bg ? '画像を変える' : '画像を選ぶ', onclick: () => bgPick.click() }),
+          c.bg && h('button', { class: 'danger', text: 'やめる', onclick: async () => { delete c.bg; await save(); applyBg(); renderSettings(); } }),
+          bgPick))),
     h('div', { class: 'btnrow' },
       type === 'char' && h('button', { class: 'primary', onclick: () => startFromCard(c) }, icon('play'), 'この人物で新しく始める'),
       type === 'char' && h('button', { onclick: (e) => tidyCard(c, e.currentTarget) }, icon('spark'), 'AIに整理してもらう'),
+      h('button', { text: '複製', onclick: async () => {
+        const copy = { ...c, id: uid(), name: `${c.name || '名前なし'}（複製）`, createdAt: Date.now() };
+        S.chars.push(copy);
+        await db.put('chars', copy);
+        openCharPage(copy.id);
+        toast('複製しました');
+      } }),
       h('button', { class: 'danger', text: '削除', onclick: async () => {
-      if (!confirm(`「${c.name}」を削除しますか？`)) return;
-      S.chars = S.chars.filter((x) => x !== c);
-      await db.del('chars', c.id);
-      renderSettings();
-    } })),
-  );
-  card.addEventListener('toggle', () => { if (card.open) S.openCard = c.id; else if (S.openCard === c.id) S.openCard = null; });
-  return card;
+        if (!confirm(`「${c.name}」を削除しますか？`)) return;
+        S.chars = S.chars.filter((x) => x !== c);
+        await db.del('chars', c.id);
+        S.charPage = null;
+        renderSettings();
+      } })),
+  ];
 }
 
 // 人物アイコン（Blob）を表示用のURLにする。同じ画像は使い回す。
@@ -2716,25 +2762,31 @@ function renderSettings() {
       } }),
     );
   } else if (S.tab === 'chars') {
-    const section = (type, title, hint, label) => [
+    const open = S.charPage && S.chars.find((c) => c.id === S.charPage);
+    if (open) { body.replaceChildren(...charPage(open).filter(Boolean)); return; }
+    S.charPage = null;
+    const add = async (type, label) => {
+      const c = { id: uid(), name: `新しい${label}`, type, core: '', detail: '', keywords: '', greeting: '', createdAt: Date.now() };
+      S.chars.push(c);
+      await db.put('chars', c);
+      openCharPage(c.id);
+    };
+    const filter = S.charFilter || '';
+    const section = (type, title, hint, label) => (filter && filter !== type ? [] : [
       h('h3', { class: 'grouphead', text: title }),
-      h('p', { class: 'hint', text: hint }),
-      ...S.chars.filter((c) => (c.type || 'char') === type).map(charCard),
-      h('button', { class: 'wide', text: `＋ ${label}を追加`, onclick: async () => {
-        const c = { id: uid(), name: `新しい${label}`, type, core: '', detail: '', keywords: '', greeting: '', createdAt: Date.now() };
-        S.chars.push(c);
-        S.openCard = c.id;
-        await db.put('chars', c);
-        renderSettings();
-      } }),
-    ];
-    body.replaceChildren(
-      h('p', { class: 'hint', text: 'ここはカードの保管庫です。チャットで使うものは、チャット画面右上の「この話の設定」で選びます。' }),
-      ...section('hero', '主人公', '自分が演じる・語る人物。何度も使う主人公をここに保存しておきます。一度きりの主人公なら、カードを作らずに「この話の設定」で直接書けます。', '主人公'),
+      hint && h('p', { class: 'hint', text: hint }),
+      ...S.chars.filter((c) => (c.type || 'char') === type).map(charRow),
+      h('button', { class: 'wide', text: `＋ ${label}を追加`, onclick: () => add(type, label) }),
+    ]);
+    body.replaceChildren(...[
+      h('p', { class: 'hint', text: 'ここはカードの保管庫です。押すと、そのカードのページが開きます。チャットで使うものは、チャット画面右上の「この話の設定」で選びます。' }),
+      h('div', { class: 'kindseg charfilter' }, ...[['', 'すべて'], ['hero', '主人公'], ['char', '登場人物'], ['world', '世界'], ['doc', '資料']].map(([k, label]) =>
+        h('button', { class: filter === k ? 'on' : '', text: label, onclick: () => { S.charFilter = k; renderSettings(); } }))),
+      ...section('hero', '主人公', '自分が演じる・語る人物。一度きりの主人公なら、カードを作らずに「この話の設定」で直接書けます。', '主人公'),
       ...section('char', '登場人物', '相手役や脇役。人数が多くても、詳細は名前が出た人の分だけ読み込まれます。', '登場人物'),
       ...section('world', '世界設定', '舞台や用語。キーワードが出たときだけ詳細を読み込みます（他のアプリの「ロアブック」と同じ働きです）。', '世界設定'),
-      ...section('doc', '資料', '設定をまとめたテキストを、分けずにまるごと読み込ませたいとき用です。Geminiのノートブックや、Claudeのプロジェクトに入れるテキストと同じ使い方ができます。', '資料'),
-      h('button', { class: 'wide', style: 'margin-top:8px', text: '＋ テキストファイルから資料を追加（複数可）', onclick: () => {
+      ...section('doc', '資料', '設定をまとめたテキストを、分けずにまるごと読み込ませたいとき用です。', '資料'),
+      (!filter || filter === 'doc') && h('button', { class: 'wide', style: 'margin-top:8px', text: '＋ テキストファイルから資料を追加（複数可）', onclick: () => {
         const el = h('input', { type: 'file', accept: '.txt,.md,text/plain,text/markdown', multiple: true, onchange: async () => {
           for (const f of el.files) {
             const c = { id: uid(), name: f.name.replace(/\.[^.]+$/, ''), type: 'doc', core: await f.text(), detail: '', keywords: '', greeting: '', createdAt: Date.now() };
@@ -2746,7 +2798,7 @@ function renderSettings() {
         } });
         el.click();
       } }),
-    );
+    ].filter(Boolean));
   } else if (S.tab === 'ui') {
     const ui = S.settings.ui;
     const save = () => { saveSettings(); applyUi(); };
@@ -2843,8 +2895,9 @@ function renderSettings() {
   }
 }
 
-function openSettings(tab) {
+function openSettings(tab, charId) {
   if (tab) S.tab = tab;
+  S.charPage = charId || null;
   if (S.tab === 'conn') S.openCard ??= S.settings.activeConnId;
   renderSettings();
   show('#settings');
@@ -3002,7 +3055,7 @@ $('#btnImages').addEventListener('click', () => {
 $('#chatTitle').addEventListener('click', openChatMenu);
 $('#backdrop').addEventListener('click', closePanels);
 document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closePanels));
-document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; S.openCard = null; renderSettings(); }));
+document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; S.openCard = null; S.charPage = null; renderSettings(); }));
 
 // 全画面の編集画面で打っている途中の文章も、アプリを裏に回したらすぐ反映する
 function flushEditor() {
