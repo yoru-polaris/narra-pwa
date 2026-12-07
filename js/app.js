@@ -2554,14 +2554,7 @@ function charPage(c) {
         field('始まり方（最初のメッセージ）', bound(c, 'greeting', save, { class: 'big', placeholder: '新しいチャットでこの人物を選ぶと、「この始まり方で始める」ボタンが出ます。空欄なら出ません。' }, 'textarea'))),
       person && fold(c, 'growth', 'これまでの変化（どの話でも）', firstLine(c.growth),
         field('これまでの変化（いつも読み込む）', bound(c, 'growth', save, { class: 'big', placeholder: 'ほかの話を経て変わった性格、深まった過去、関係の変化など。チャット名 →「キャラの変化を記録する」から書き足せます。' }, 'textarea'), 'このカードを使うどのチャットでも、毎回AIに渡されます。話ごとの変化は、それぞれのチャットに記録されます。')),
-      person && fold(c, 'look', '絵用の見た目', c.lookJa?.trim() ? firstLine(c.lookJa) : firstLine(c.lookTags),
-        h('div', { class: 'hint', text: '画像生成AI（PixAI など）に渡す、このキャラの見た目です。絵の指示を作るとき、毎回そのまま使われるので、見た目がぶれにくくなります。AIとのチャットには送りません。' }),
-        field('見た目（英語）', bound(c, 'lookTags', save, { placeholder: '例: adult man, silver hair, messy medium hair, grey eyes, slender build, black shirt, ear piercings', autocapitalize: 'off', autocorrect: 'off', spellcheck: false }, 'textarea')),
-        field('日本語訳（メモ）', bound(c, 'lookJa', save, { placeholder: '例: 成人男性、銀髪、無造作なミディアム、灰色の目、細身、黒いシャツ、耳のピアス' }, 'textarea')),
-        h('div', { class: 'btnrow' },
-          h('button', { onclick: (e) => art.makeLook(c, e.currentTarget, renderSettings) }, icon('spark'), c.lookTags?.trim() ? 'AIに作り直してもらう' : 'AIに作ってもらう'),
-          h('button', { class: 'primary', text: 'このキャラの絵の指示を作る', onclick: () => art.openArt({ mode: 'char', card: c }) }),
-          (S.settings.artHistory || []).some((e) => e.mode === 'char' && e.cardId === c.id) && h('button', { text: 'このキャラの絵の指示の履歴', onclick: () => art.openHistory({ mode: 'char', cardId: c.id }) }))),
+      person && fold(c, 'look', '絵用の見た目', art.lookPreview(c), ...art.lookEditor(c, save, renderSettings)),
       type === 'char' && fold(c, 'bg', '背景画像', c.bg ? '設定済み' : '',
         h('div', { class: 'hint', text: 'この人物を使うチャットの背景になります。' }),
         h('div', { class: 'btnrow' },
@@ -3153,7 +3146,7 @@ onMaskLearned((found) => {
   saveSettings();
 });
 
-const art = initArt({ $, h, S, db, streamChat, show, toast, activeConn, heroOf, chatPeople, guestsOf, pathTo, saveSettings, modelLabel, field, tapToEdit, uid });
+const art = initArt({ $, h, S, db, streamChat, show, toast, activeConn, heroOf, chatPeople, guestsOf, pathTo, saveSettings, modelLabel, field, tapToEdit, uid, bound, icon });
 // 抜き書きの「元の返事へ」：そのチャットを開き、その返事が見える枝に切り替えて、そこまで送る
 async function goToMessage(chat, msgId) {
   if (S.chat !== chat) await openChat(chat);

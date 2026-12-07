@@ -541,3 +541,11 @@ button.snippick.on { background: var(--panel); border-width: 2px; }
 button.snippick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); font-weight: 600; }
 .snipcard .sniptext { line-height: 1.7; border-left: 3px solid var(--accent); padding-left: 10px; white-space: pre-wrap; }
 .snipcard .btnrow button { font-size: 13px; padding: 5px 10px; }
+
+/* 絵の指示：場面の中身の表 */
+.spectable { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13px; }
+.spectable th { text-align: left; vertical-align: top; color: var(--sub); font-weight: 600; padding: 6px 8px 6px 0; width: 7.5em; }
+.spectable td { padding: 4px 0; border-bottom: 1px solid var(--line); line-height: 1.6; white-space: pre-wrap; }
+.spectable.edit textarea { width: 100%; min-height: 0; font-size: 14px; padding: 6px 8px; resize: none; }
+.spectable.edit select { width: 100%; }
+.stale .artcard { opacity: .55; }
