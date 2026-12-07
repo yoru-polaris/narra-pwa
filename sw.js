@@ -1,7 +1,7 @@
 // アプリ本体をキャッシュして、電波がなくても画面を開けるようにする。
 // 通信できるときは常に最新版を取りに行く（更新がすぐ反映される）。
 const CACHE = 'sousaku-v3';
-const SHELL = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/db.js', 'js/api.js', 'js/phone.js', 'js/art.js', 'js/inserts.js', 'js/guide.js', 'manifest.json', 'icons/icon-192.png'];
+const SHELL = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/db.js', 'js/api.js', 'js/phone.js', 'js/art.js', 'js/snips.js', 'js/inserts.js', 'js/guide.js', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

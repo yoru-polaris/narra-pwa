@@ -527,3 +527,17 @@ details.sec > summary small { color: var(--sub); font-size: 12px; min-width: 0; 
 .artlabel { font-size: 12px; color: var(--sub); margin-top: 8px; }
 .artprompt { margin: 2px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 #sheet textarea { width: 100%; }
+
+/* 枝の切り替え（返事の上） */
+.msg .sibnav { display: flex; align-items: center; gap: 2px; margin: 0 0 2px; }
+.msg.user .sibnav { justify-content: flex-end; }
+.msg .sibnav button { border: 0; background: none; color: var(--sub); font-size: 13px; padding: 2px 10px; }
+.msg .sibnav .brlabel { font-size: 12px; color: var(--accent); margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#messages.hasbg .sibnav button, #messages.hasbg .sibnav .sib { color: var(--text); text-shadow: 0 0 4px var(--bg), 0 0 4px var(--bg); }
+
+/* 抜き書き */
+button.snippick { display: block; width: 100%; text-align: left; margin: 6px 0; padding: 10px 12px; line-height: 1.6; border-radius: 10px; }
+button.snippick.on { background: var(--panel); border-width: 2px; }
+button.snippick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); font-weight: 600; }
+.snipcard .sniptext { line-height: 1.7; border-left: 3px solid var(--accent); padding-left: 10px; white-space: pre-wrap; }
+.snipcard .btnrow button { font-size: 13px; padding: 5px 10px; }

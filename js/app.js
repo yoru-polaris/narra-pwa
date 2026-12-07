@@ -2,6 +2,7 @@ import { db, uid } from './db.js';
 import { streamChat, setSession, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { initArt, ART_DEFAULTS } from './art.js';
+import { initSnips } from './snips.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
 
@@ -531,6 +532,16 @@ function messageEl(m, index) {
     if (m.usage && showInfo) bubble.append(h('div', { class: 'meta usage', text: usageText(m.usage, m) }));
     if (m.loaded?.length) bubble.append(h('div', { class: 'hint' }, icon('book'), `詳細を読み込み: ${m.loaded.join('、')}`));
   }
+  // 枝が複数あるときは、返事の上にも ◀ n/m ▶ を出す（切り替えても、この位置は動かない）
+  const sibsTop = childrenOf(m.parentId);
+  if (sibsTop.length > 1 && !(S.busy && m.id === S.chat.leafId)) {
+    const i = sibsTop.indexOf(m);
+    el.append(h('div', { class: 'sibnav' },
+      h('button', { text: '◀', disabled: i === 0 || S.busy, 'aria-label': '前の枝', onclick: () => switchBranch(sibsTop[i - 1], m) }),
+      h('span', { class: 'sib', text: `${i + 1} / ${sibsTop.length}` }),
+      h('button', { text: '▶', disabled: i === sibsTop.length - 1 || S.busy, 'aria-label': '次の枝', onclick: () => switchBranch(sibsTop[i + 1], m) }),
+      m.label && h('span', { class: 'brlabel', text: m.label })));
+  }
   el.append(bubble);
 
   // 生成中もボタンの場所は残す（消すと上の中身が縮んで、読んでいる位置がずれるため）。書いている途中の返事だけは出さない
@@ -541,9 +552,9 @@ function messageEl(m, index) {
     const tools = h('div', { class: `tools ${style} ${S.busy ? 'locked' : ''}` });
     if (sibs.length > 1) {
       tools.append(
-        h('button', { text: '◀', disabled: idx === 0, 'aria-label': '前の枝', onclick: () => switchBranch(sibs[idx - 1]) }),
+        h('button', { text: '◀', disabled: idx === 0, 'aria-label': '前の枝', onclick: () => switchBranch(sibs[idx - 1], m) }),
         h('span', { class: 'sib', text: `${idx + 1} / ${sibs.length}` }),
-        h('button', { text: '▶', disabled: idx === sibs.length - 1, 'aria-label': '次の枝', onclick: () => switchBranch(sibs[idx + 1]) }),
+        h('button', { text: '▶', disabled: idx === sibs.length - 1, 'aria-label': '次の枝', onclick: () => switchBranch(sibs[idx + 1], m) }),
         h('button', { class: `brname ${m.label ? 'has' : ''}`, 'aria-label': '枝に名前を付ける', onclick: () => nameBranch(m) }, icon('pencil'), m.label || '名前'),
       );
     }
@@ -559,6 +570,7 @@ function messageEl(m, index) {
         h('button', { class: 'c-copy', text: 'コピー', onclick: () => navigator.clipboard.writeText(m.text).then(() => toast('コピーしました')) }),
         h('button', { class: 'c-del', text: '削除', onclick: () => removeMessage(m) }),
         ...(m.side ? [] : [h('button', { class: 'c-art', text: '絵にする', onclick: () => art.openArt({ mode: 'scene', msg: m }) })]),
+        ...(m.role === 'assistant' ? [h('button', { class: 'c-snip', text: '抜き書き', onclick: () => snips.openPicker(m) })] : []),
         h('span', { class: 'cnt', text: `${m.text.length.toLocaleString()} / ${S.totalChars.toLocaleString()}字` }),
       );
     }
@@ -1169,6 +1181,7 @@ function openChatMenu() {
     item('phone', 'スマホをのぞく', phone.openPeekSheet),
     item('image', '絵の指示を作る（場面を書いて）', () => art.openArt({ mode: 'free' })),
     item('image', '作った絵の指示（履歴）', () => art.openHistory()),
+    item('pencil', `抜き書き${(S.chat.snips || []).length ? `（${S.chat.snips.length}件）` : ''}`, () => snips.openList(false)),
     item('gauge', '使用量（トークン・キャッシュ）', openUsage),
     item('gauge', '通信の記録（エラーの確認用）', openNetLog),
     item('branch', '分岐ツリー', openTree),
@@ -1558,10 +1571,18 @@ async function send() {
   generate(m.id);
 }
 
-async function switchBranch(target) {
+// 枝を切り替える。from（今見ている版）があれば、新しい版の書き出しを同じ高さに置く（画面が飛ばないように）。
+// 前の版の書き出しが画面より上にあったときは、新しい版を画面のいちばん上から読めるようにする。
+async function switchBranch(target, from) {
+  const box = $('#messages');
+  const old = from && box.querySelector(`.msg[data-id="${from.id}"]`);
+  const boxTop = box.getBoundingClientRect().top;
+  const offset = old ? Math.max(0, old.getBoundingClientRect().top - boxTop) : null;
   S.chat.leafId = deepest(target.id);
   S.error = '';
   render();
+  const now = offset != null && box.querySelector(`.msg[data-id="${target.id}"]`);
+  if (now) { box.scrollTop += now.getBoundingClientRect().top - box.getBoundingClientRect().top - offset; updateBar(); }
   await saveChat();
 }
 
@@ -3133,5 +3154,18 @@ onMaskLearned((found) => {
 });
 
 const art = initArt({ $, h, S, db, streamChat, show, toast, activeConn, heroOf, chatPeople, guestsOf, pathTo, saveSettings, modelLabel, field, tapToEdit, uid });
+// 抜き書きの「元の返事へ」：そのチャットを開き、その返事が見える枝に切り替えて、そこまで送る
+async function goToMessage(chat, msgId) {
+  if (S.chat !== chat) await openChat(chat);
+  closePanels();
+  if (!S.msgs.get(msgId)) { toast('元の返事は消えています'); return; }
+  if (!pathTo(S.chat.leafId).some((m) => m.id === msgId)) { S.chat.leafId = deepest(msgId); await saveChat(); }
+  const path = pathTo(S.chat.leafId);
+  S.showCount = Math.max(S.showCount || PAGE, path.length - path.findIndex((m) => m.id === msgId));
+  render();
+  $(`#messages .msg[data-id="${msgId}"]`)?.scrollIntoView({ block: 'start' });
+  updateBar();
+}
+const snips = initSnips({ $, h, S, db, show, toast, uid, openEditor, closePanels, goTo: goToMessage, afterInput: () => $('#input').dispatchEvent(new Event('input')) });
 const phone = initPhone({ $, h, icon, ICONS, S, db, streamChat, uid, pathTo, chatChars, heroOf, buildSystem, summaryCut, apiMessage, activeConn, modelLabel, show, closePanels, toast, stamp });
 loadAll().catch(showFatal);
