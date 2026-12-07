@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
+import { streamChat, setSession, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
@@ -336,6 +336,7 @@ async function openChat(chat) {
   S.retryNote = '';
   S.retryLast = null;
   S.chat = normalizeChat(chat);
+  setSession(chat.id);
   S.error = '';
   S.editing = null;
   S.showCount = PAGE;
@@ -1442,7 +1443,7 @@ async function generate(parentId, opts = {}) {
   for (let attempt = 0; ; attempt++) {
     let stopReason = '';
     try {
-      for await (const ev of streamChat(useConn, { purpose: retryExtra ? '言い換え再送' : attempt > 0 ? `やり直し${attempt}` : fellBack ? '予備モデル' : opts.side ? '番外' : '返事', system, messages: messagesFor(retryExtra), signal: abort.signal })) {
+      for await (const ev of streamChat(useConn, { session: chat.id, purpose: retryExtra ? '言い換え再送' : attempt > 0 ? `やり直し${attempt}` : fellBack ? '予備モデル' : opts.side ? '番外' : '返事', system, messages: messagesFor(retryExtra), signal: abort.signal })) {
         if (S.retryNote) S.retryNote = '';
         if (ev.text) { m.text += ev.text; got = true; }
         if (ev.thought) m.thought += ev.thought;
@@ -2345,6 +2346,8 @@ function connCard(c) {
     !isDummy && c.thinkMode === 'budget' && field('思考予算', bound(c, 'thinkBudget', saveSettings, { type: 'number', inputMode: 'numeric' }), '0＝思考しない、-1＝自動。Gemini 4 では使えません（エラーになります）。'),
     !isDummy && c.thinkMode === 'level' && field('思考レベル', select(c, 'thinkLevel', { low: '低', medium: '中', high: '高', xhigh: '最高（Gemini 4 Hydrogen のみ）', minimal: '最小（Gemini 3 系のみ）' }, saveSettings), 'Gemini 4 は 低・中・高 の3段階です。対応していない段階を選ぶとエラーになります。'),
     !isDummy && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.showThoughts, onchange: (e) => { c.showThoughts = e.target.checked; saveSettings(); } }), '思考の内容を表示する'),
+    (c.type === 'openai' || c.type === 'gemini') && field('', h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.sendSession, onchange: (e) => { c.sendSession = e.target.checked; saveSettings(); } }), '会話ごとのIDを付けて送る（OpenCode Go 用）'),
+      'OpenCode Go では必須です（付けないと「x-opencode-session がない」というエラー 400 になります）。チャットごとに決まったIDを送るだけで、中身や個人の情報は含みません。ほかの接続先ではオフのままにしてください。'),
     isDummy && field('返す文章（空欄＝受け取った文章をそのまま返す）', bound(c, 'dummyText', saveSettings, { placeholder: '画像URLや長文を入れて、表示の確認に使えます。' }, 'textarea'), 'APIを使わずに、画面の動き・分岐・画像表示などを試すための接続先です。料金はかかりません。'),
 !isDummy && h('details', { class: 'sub' },
       h('summary', { text: 'ダミープロンプト（上級者向け）' }),

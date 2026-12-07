@@ -152,7 +152,7 @@ export function vertexUrl(conn, model) {
   return `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(loc)}/publishers/google/models/${model}:streamGenerateContent?alt=sse`;
 }
 
-async function* gemini(conn, { system, messages, signal, json, purpose }) {
+async function* gemini(conn, { system, messages, signal, json, purpose, session }) {
   const model = encodeURIComponent(conn.model.trim());
   // Gemini（AI Studio）は、接続先URLを指定すれば同じ形式の別の入口（中継など）にもつなげる
   const googleBase = (conn.geminiBaseUrl || '').trim().replace(/\/+$/, '') || GEMINI_BASE_URL;
@@ -183,7 +183,7 @@ async function* gemini(conn, { system, messages, signal, json, purpose }) {
     ].map((category) => ({ category, threshold: conn.safety }));
   }
 
-  const resp = await post(url, { 'x-goog-api-key': conn.apiKey.trim() }, body, signal, { purpose, conn: conn.name });
+  const resp = await post(url, { 'x-goog-api-key': conn.apiKey.trim(), ...sessionHeader(conn, session) }, body, signal, { purpose, conn: conn.name });
   for await (const chunk of sse(resp)) {
     if (chunk.error) throw new Error(`エラー\n${chunk.error.message || JSON.stringify(chunk.error)}`);
     const block = chunk.promptFeedback?.blockReason;
@@ -200,7 +200,7 @@ async function* gemini(conn, { system, messages, signal, json, purpose }) {
   }
 }
 
-async function* openai(conn, { system, messages, signal, json, purpose }) {
+async function* openai(conn, { system, messages, signal, json, purpose, session }) {
   const base = (conn.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
   const body = {
     model: conn.model.trim(),
@@ -222,7 +222,7 @@ async function* openai(conn, { system, messages, signal, json, purpose }) {
   if (conn.thinkMode === 'budget' && num(conn.thinkBudget) !== undefined) body.reasoning = { max_tokens: num(conn.thinkBudget) };
   if (conn.thinkMode === 'level' && conn.thinkLevel) body.reasoning = { effort: conn.thinkLevel };
 
-  const call = () => post(`${base}/chat/completions`, { Authorization: `Bearer ${conn.apiKey.trim()}` }, body, signal, { purpose, conn: conn.name });
+  const call = () => post(`${base}/chat/completions`, { Authorization: `Bearer ${conn.apiKey.trim()}`, ...sessionHeader(conn, session) }, body, signal, { purpose, conn: conn.name });
   let resp;
   try { resp = await call(); } catch (e) {
     // 使用量の報告指定（stream_options）を受け付けない互換サーバー向けに、外してもう一度
@@ -364,6 +364,13 @@ export function streamChat(conn, req) {
   }
   return streamChatRaw(conn, req);
 }
+
+// OpenCode Go は、会話ごとに変わらないID（x-opencode-session）を求める（同じ会話を同じ先へ回して、キャッシュを効かせるため）。
+// 接続先で「会話ごとのIDを付ける」をオンにしたときだけ付ける（ほかの接続先は、知らないヘッダーがあると通信を断ることがある）。
+// ID はチャットの id。チャットの外から呼ぶとき（接続テストなど）は、開いているチャットの id を使う。
+let currentSession = '';
+export function setSession(id) { currentSession = id || ''; }
+const sessionHeader = (conn, session) => (conn.sendSession ? { 'x-opencode-session': session || currentSession || 'narra' } : {});
 
 function streamChatRaw(conn, req) {
   if (!conn) throw new Error('接続先がありません。歯車のマークの設定 →「接続先」で追加してください。');

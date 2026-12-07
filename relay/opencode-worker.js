@@ -15,7 +15,7 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type, x-goog-api-key',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, x-goog-api-key, x-opencode-session',
       'Access-Control-Max-Age': '86400',
       Vary: 'Origin',
     };
@@ -25,9 +25,10 @@ export default {
     const url = new URL(req.url);
     if (!/^\/(zen|inference)\//.test(url.pathname)) return new Response('not found', { status: 404, headers: cors });
 
-    // 送られてきた認証ヘッダーだけを転送する（OpenAI 互換は Authorization、Google 形式は x-goog-api-key）
+    // 送られてきた分だけを転送する（認証：OpenAI 互換は Authorization、Google 形式は x-goog-api-key。
+    // x-opencode-session は OpenCode Go が求める会話ごとのID）
     const headers = { 'Content-Type': req.headers.get('Content-Type') || 'application/json' };
-    for (const name of ['Authorization', 'x-goog-api-key']) {
+    for (const name of ['Authorization', 'x-goog-api-key', 'x-opencode-session']) {
       const v = req.headers.get(name);
       if (v) headers[name] = v;
     }
