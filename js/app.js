@@ -1168,6 +1168,7 @@ function openChatMenu() {
     item('pencil', 'キャラの変化を記録する', openGrowth),
     item('phone', 'スマホをのぞく', phone.openPeekSheet),
     item('image', '絵の指示を作る（場面を書いて）', () => art.openArt({ mode: 'free' })),
+    item('image', '作った絵の指示（履歴）', () => art.openHistory()),
     item('gauge', '使用量（トークン・キャッシュ）', openUsage),
     item('gauge', '通信の記録（エラーの確認用）', openNetLog),
     item('branch', '分岐ツリー', openTree),
@@ -2538,7 +2539,8 @@ function charPage(c) {
         field('日本語訳（メモ）', bound(c, 'lookJa', save, { placeholder: '例: 成人男性、銀髪、無造作なミディアム、灰色の目、細身、黒いシャツ、耳のピアス' }, 'textarea')),
         h('div', { class: 'btnrow' },
           h('button', { onclick: (e) => art.makeLook(c, e.currentTarget, renderSettings) }, icon('spark'), c.lookTags?.trim() ? 'AIに作り直してもらう' : 'AIに作ってもらう'),
-          h('button', { class: 'primary', text: 'このキャラの絵の指示を作る', onclick: () => art.openArt({ mode: 'char', card: c }) }))),
+          h('button', { class: 'primary', text: 'このキャラの絵の指示を作る', onclick: () => art.openArt({ mode: 'char', card: c }) }),
+          (S.settings.artHistory || []).some((e) => e.mode === 'char' && e.cardId === c.id) && h('button', { text: 'このキャラの絵の指示の履歴', onclick: () => art.openHistory({ mode: 'char', cardId: c.id }) }))),
       type === 'char' && fold(c, 'bg', '背景画像', c.bg ? '設定済み' : '',
         h('div', { class: 'hint', text: 'この人物を使うチャットの背景になります。' }),
         h('div', { class: 'btnrow' },
@@ -2629,7 +2631,7 @@ async function exportData() {
   // 設定も入れる（APIキーは入れない）
   const settings = {
     connections: S.settings.connections.map(({ apiKey, ...rest }) => rest),
-    activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary, art: S.settings.art,
+    activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary, art: S.settings.art, artHistory: S.settings.artHistory,
     masks: S.settings.masks, masksOn: S.settings.masksOn, cleanUnderscore: S.settings.cleanUnderscore, autoLearnMasks: S.settings.autoLearnMasks, maskKeepHint: S.settings.maskKeepHint,
     showImages: S.settings.showImages, bg: bg instanceof Blob ? await toDataUrl(bg) : null,
   };
@@ -2704,6 +2706,7 @@ async function importData(file) {
       }
       if (st.activeConnId) S.settings.activeConnId = st.activeConnId;
       for (const k of ['ui', 'summary', 'art']) if (st[k]) S.settings[k] = { ...S.settings[k], ...st[k] };
+      if (Array.isArray(st.artHistory)) S.settings.artHistory = st.artHistory;
       if (st.showImages != null) S.settings.showImages = st.showImages;
       if (Array.isArray(st.masks)) {
         S.settings.masks = st.masks;
@@ -3129,6 +3132,6 @@ onMaskLearned((found) => {
   saveSettings();
 });
 
-const art = initArt({ $, h, S, db, streamChat, show, toast, activeConn, heroOf, chatPeople, guestsOf, pathTo, saveSettings, modelLabel, field, tapToEdit });
+const art = initArt({ $, h, S, db, streamChat, show, toast, activeConn, heroOf, chatPeople, guestsOf, pathTo, saveSettings, modelLabel, field, tapToEdit, uid });
 const phone = initPhone({ $, h, icon, ICONS, S, db, streamChat, uid, pathTo, chatChars, heroOf, buildSystem, summaryCut, apiMessage, activeConn, modelLabel, show, closePanels, toast, stamp });
 loadAll().catch(showFatal);

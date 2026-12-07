@@ -148,12 +148,63 @@ export function initArt(x) {
     return text.trim();
   }
 
+  // ---------- 作った絵の指示の履歴 ----------
+  // 作るたびに残す（新しい順、最大 HISTORY_MAX 件）。設定の一部として保存・書き出しされる。
+  // 品質の言葉やネガティブは作ったときのものを付けたまま残す（あとで設定を変えても、残した案は変わらない）。
+  const HISTORY_MAX = 100;
+  const history = () => (S.settings.artHistory ||= []);
+  const targetOf = (job) => ({ mode: job.mode, cardId: job.card?.id || '', chatId: S.chat?.id || '', msgId: job.msg?.id || '' });
+  const sameTarget = (e, t) => e.mode === t.mode && (t.mode === 'char' ? e.cardId === t.cardId : t.mode === 'scene' ? e.msgId === t.msgId : e.chatId === t.chatId);
+  function remember(job, title, state) {
+    const entry = { id: x.uid(), at: Date.now(), title, ...targetOf(job), comp: state.comp, bg: state.bg, wish: state.wish, variants: state.result };
+    S.settings.artHistory = [entry, ...history()].slice(0, HISTORY_MAX);
+    x.saveSettings();
+  }
+
+  const copyBtn = (label, text) => h('button', { text: label, onclick: () => navigator.clipboard.writeText(text).then(() => toast(`${label.replace('をコピー', '')}をコピーしました`)) });
+  const variantCards = (variants) => h('div', { class: 'artresult' }, ...variants.map((v, i) => h('div', { class: 'card artcard' },
+    h('strong', { text: `案${i + 1}　${v.title || ''}` }),
+    v.ja && h('p', { class: 'hint', text: v.ja }),
+    h('div', { class: 'artlabel', text: 'ポジティブ' }), h('pre', { class: 'artprompt', text: v.pos }),
+    h('div', { class: 'artlabel', text: 'ネガティブ' }), h('pre', { class: 'artprompt', text: v.neg }),
+    h('div', { class: 'btnrow' }, copyBtn('ポジティブをコピー', v.pos), copyBtn('ネガティブをコピー', v.neg)))));
+
+  // 履歴の一覧。filter を渡すと、そのキャラ・場面の分だけ
+  function openHistory(filter, back) {
+    const list = history().filter((e) => !filter || sameTarget(e, filter));
+    const stamp = (t) => new Date(t).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const draw = () => {
+      $('#sheetTitle').textContent = '作った絵の指示';
+      $('#sheetBody').replaceChildren(...[
+        back && h('div', { class: 'btnrow' }, h('button', { text: '‹ 戻る', onclick: back })),
+        h('p', { class: 'hint', text: `作った案は、ここに${HISTORY_MAX}件まで残ります（古いものから消えます）。${filter ? 'このキャラ・場面の分だけを出しています。' : ''}` }),
+        ...list.map((e) => h('details', { class: 'sec' },
+          h('summary', {}, h('span', { class: 't', text: e.title }), h('small', { text: `${stamp(e.at)}${e.wish ? `　${e.wish.split('\n')[0].slice(0, 30)}` : ''}` })),
+          variantCards(e.variants || []),
+          h('div', { class: 'btnrow' }, h('button', { class: 'danger', text: 'この記録を消す', onclick: () => {
+            S.settings.artHistory = history().filter((k) => k.id !== e.id);
+            x.saveSettings();
+            list.splice(list.indexOf(e), 1);
+            draw();
+          } })))),
+        !list.length && h('p', { class: 'hint', text: 'まだありません。' }),
+      ].filter(Boolean));
+    };
+    draw();
+    show('#sheet', 'art');
+  }
+
   // ---------- 絵の指示の画面 ----------
   // job: { mode: 'char' | 'scene' | 'free', card?, msg? }
   function openArt(job) {
     const state = { comp: '', bg: job.mode === 'char' ? 'simple background, white background' : '', wish: '', fix: '', result: null, busy: false };
     if (job.mode === 'char') state.comp = 'upper body';
     const title = { char: `${job.card?.name || ''}の絵`, scene: 'この場面を絵にする', free: '絵の指示を作る' }[job.mode];
+    // 同じキャラ・同じ場面（自由な場面は同じチャット）で前に作った案があれば、その続きから開く
+    const target = targetOf(job);
+    const last = history().find((e) => sameTarget(e, target));
+    if (last) Object.assign(state, { comp: last.comp ?? state.comp, bg: last.bg ?? state.bg, wish: last.wish || '', result: last.variants });
+    const pastCount = () => history().filter((e) => sameTarget(e, target)).length;
 
     const chips = (list, key) => h('div', { class: 'chips' }, ...list.map(([value, label]) =>
       h('button', { class: state[key] === value ? 'on' : '', text: label, onclick: () => { state[key] = value; draw(); } })));
@@ -184,21 +235,7 @@ export function initArt(x) {
         x.field('いつものネガティブ', text('negative', 3)));
     };
 
-    const copyBtn = (label, text) => h('button', { text: label, onclick: () => navigator.clipboard.writeText(text).then(() => toast(`${label.replace('をコピー', '')}をコピーしました`)) });
-    const resultEl = () => {
-      if (!state.result) return null;
-      const c = cfg();
-      return h('div', { class: 'artresult' }, ...state.result.map((v, i) => {
-        const pos = [c.prefix, v.positive].map((s) => (s || '').trim()).filter(Boolean).join(', ');
-        const neg = [c.negative, v.negative].map((s) => (s || '').trim()).filter(Boolean).join(', ');
-        return h('div', { class: 'card artcard' },
-          h('strong', { text: `案${i + 1}　${v.title || ''}` }),
-          v.ja && h('p', { class: 'hint', text: v.ja }),
-          h('div', { class: 'artlabel', text: 'ポジティブ' }), h('pre', { class: 'artprompt', text: pos }),
-          h('div', { class: 'artlabel', text: 'ネガティブ' }), h('pre', { class: 'artprompt', text: neg }),
-          h('div', { class: 'btnrow' }, copyBtn('ポジティブをコピー', pos), copyBtn('ネガティブをコピー', neg)));
-      }));
-    };
+    const resultEl = () => state.result && variantCards(state.result);
 
     const run = async () => {
       if (job.mode === 'free' && !state.wish.trim()) { alert('描きたい場面を書いてください。'); return; }
@@ -213,12 +250,14 @@ export function initArt(x) {
       try {
         const what = job.mode === 'scene' ? `次の場面の、いちばん絵になる瞬間。\n\n${sceneText(job.msg)}`
           : job.mode === 'char' ? 'このキャラクター1人の絵（立ち絵・アイコン向け）。' : '「希望」に書いた場面（本編にない場面でもよい）。';
-        const prev = state.fix.trim() && state.result ? `\n\n# 前回の案\n${JSON.stringify(state.result)}\n\n# 直してほしいこと\n${state.fix.trim()}\n前回の案をもとに、直してほしいことを反映した案を作り直してください。` : '';
+        const prev = state.fix.trim() && state.result ? `\n\n# 前回の案\n${JSON.stringify(state.result.map(({ title, positive, negative }) => ({ title, positive, negative })))}\n\n# 直してほしいこと\n${state.fix.trim()}\n前回の案をもとに、直してほしいことを反映した案を作り直してください。` : '';
         const input = `# 人物\n${peopleFor(job)}\n\n# 描きたいもの\n${what}\n\n# 希望\n${want}${prev}`;
         const json = await ask('絵の指示', SCENE_PROMPT(c.style, 3), input);
         const list = Array.isArray(json.variants) ? json.variants : [];
         if (!list.length) throw new SyntaxError('案がありません');
-        state.result = list.map((v) => ({ title: String(v.title || ''), ja: String(v.ja || ''), positive: String(v.positive || ''), negative: String(v.negative || '') }));
+        const join = (...xs) => xs.map((t) => String(t || '').trim()).filter(Boolean).join(', ');
+        state.result = list.map((v) => ({ title: String(v.title || ''), ja: String(v.ja || ''), positive: String(v.positive || ''), negative: String(v.negative || ''), pos: join(c.prefix, v.positive), neg: join(c.negative, v.negative) }));
+        remember(job, job.mode === 'free' ? (state.wish.trim().split('\n')[0].slice(0, 20) || title) : job.mode === 'scene' ? `場面：${(job.msg?.text || '').replace(/\s+/g, ' ').slice(0, 20)}` : title, state);
         state.fix = '';
         fix.value = '';
       } catch (e) {
@@ -244,12 +283,14 @@ export function initArt(x) {
         state.result && h('h3', { class: 'grouphead', text: '直して作り直す' }),
         state.result && fix,
         state.result && h('div', { class: 'btnrow' }, h('button', { disabled: state.busy, text: '直して作り直す', onclick: () => { if (!state.fix.trim()) { alert('直したいことを書いてください。'); return; } run(); } })),
+        h('div', { class: 'btnrow' }, h('button', { text: `作った絵の指示の履歴${pastCount() ? `（ここで作った分 ${pastCount()}件）` : ''}`, onclick: () => openHistory(null, draw2) })),
         settings(),
       ].filter(Boolean));
     }
+    function draw2() { draw(); show('#sheet', 'art'); }
     draw();
     show('#sheet', 'art');
   }
 
-  return { openArt, makeLook, artConn };
+  return { openArt, makeLook, artConn, openHistory };
 }
