@@ -517,3 +517,13 @@ details.sec > summary small { color: var(--sub); font-size: 12px; min-width: 0; 
 .row.pick .openpage { flex: none; margin-left: 4px; color: var(--sub); }
 .iconrow .btnrow { flex: 1; min-width: 0; margin: 0; flex-wrap: wrap; }
 .iconrow .btnrow button { flex: none; }
+
+/* 絵の指示 */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.chips button { font-size: 13px; padding: 5px 11px; border-radius: 999px; }
+.chips button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 700; }
+.artresult { margin-top: 14px; }
+.artcard strong { display: block; margin-bottom: 4px; }
+.artlabel { font-size: 12px; color: var(--sub); margin-top: 8px; }
+.artprompt { margin: 2px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+#sheet textarea { width: 100%; }
