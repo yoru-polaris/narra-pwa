@@ -167,7 +167,8 @@ export function initArt(x) {
     v.ja && h('p', { class: 'hint', text: v.ja }),
     h('div', { class: 'artlabel', text: 'ポジティブ' }), h('pre', { class: 'artprompt', text: v.pos }),
     h('div', { class: 'artlabel', text: 'ネガティブ' }), h('pre', { class: 'artprompt', text: v.neg }),
-    h('div', { class: 'btnrow' }, copyBtn('ポジティブをコピー', v.pos), copyBtn('ネガティブをコピー', v.neg)))));
+    h('div', { class: 'btnrow' }, copyBtn('ポジティブをコピー', v.pos), copyBtn('ネガティブをコピー', v.neg),
+      copyBtn('両方をまとめてコピー', `【ポジティブ】\n${v.pos}\n\n【ネガティブ】\n${v.neg}`)))));
 
   // 履歴の一覧。filter を渡すと、そのキャラ・場面の分だけ
   function openHistory(filter, back) {
