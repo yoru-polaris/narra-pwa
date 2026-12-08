@@ -549,3 +549,8 @@ button.snippick.on { border-color: var(--accent); background: color-mix(in srgb,
 .spectable.edit textarea { width: 100%; min-height: 0; font-size: 14px; padding: 6px 8px; resize: none; }
 .spectable.edit select { width: 100%; }
 .stale .artcard { opacity: .55; }
+
+/* 読むモード：たたんだ自分の発言 */
+.bubble.readfold { cursor: pointer; }
+.bubble.readfold .body { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bubble.readfold .body::before { content: '▸ '; color: var(--sub); }

@@ -66,7 +66,7 @@ const S = {
   settings: { connections: [], activeConnId: null, showImages: true, lastPromptId: null, lastChatId: null, lastCharIds: [],
     summary: { connId: '', model: '', auto: false, threshold: 40, keep: 10 },
     ui: { theme: 'auto', fontSize: '16', enterSend: false, followStream: false, showTimer: true, skipDeleteConfirm: false,
-      kbGap: 'auto', retries: '3', retryBlocked: false, retryPrompt: '', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
+      kbGap: 'auto', retries: '3', retryBlocked: false, retryPrompt: '', replaceUser: true, toolsMode: 'always', toolColors: true, toolStyle: '', compactTools: false, showMeta: true, font: 'gothic', lineHeight: '1.75', paper: false, readFoldUser: true, scrollbar: true, continueText: '続きを書いてください。', imgBase: '', imgExt: '.avif', bgVeil: 70, bubbleAlpha: 85 } },
   prompts: [],
   chars: [],
   chats: [],
@@ -510,15 +510,20 @@ function messageEl(m, index) {
     S.toolsFor = S.toolsFor === m.id ? null : m.id;
     render();
   };
-  const bubble = h('div', { class: `bubble ${m.collapsed ? 'folded' : ''} ${m.side ? 'side' : ''}`, onclick: m.collapsed ? (S.busy ? null : fold) : tapTools });
+  // 読むモードでは、自分の発言を最初はたたんでおく（押すと開く・もう一度押すとたたむ）。保存はしない、見た目だけの開閉
+  const readFold = S.reading && ui.readFoldUser && m.role === 'user' && !m.side && !m.collapsed;
+  const readShut = readFold && !S.readOpen.has(m.id);
+  const toggleRead = (e) => !e.target.closest('img,button,details,a') && !String(getSelection()) && keepReadingPosition(() => { if (S.readOpen.has(m.id)) S.readOpen.delete(m.id); else S.readOpen.add(m.id); render(); });
+  const folded = m.collapsed || readShut;
+  const bubble = h('div', { class: `bubble ${folded ? 'folded' : ''} ${readShut ? 'readfold' : ''} ${m.side ? 'side' : ''}`, onclick: readFold ? toggleRead : m.collapsed ? (S.busy ? null : fold) : tapTools });
   const face = !m.side && S.faces?.[m.role];
   if (iconUrl(face)) bubble.append(h('div', { class: 'who' }, avatar(face, 'av sm'), face.name));
   if (m.side) bubble.append(h('div', { class: 'sidetag' }, icon('spark'), `番外：${m.sideName || '差し込み'}`));
   const more = S.moreFor === m.id;
   const showInfo = ui.showMeta && (!ui.compactTools || more);
   if (showInfo) bubble.append(h('div', { class: 'meta', text: [`#${index + 1}`, m.model, new Date(m.createdAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' / ') }));
-  if (m.collapsed) {
-    bubble.append(h('div', { class: 'body', text: expandImages(m.text).replace(IMG_URL, '〔画像〕').trim().slice(0, 200) }));
+  if (folded) {
+    bubble.append(h('div', { class: 'body', text: expandImages(m.text).replace(IMG_URL, '〔画像〕').trim().slice(0, readShut ? 60 : 200) }));
   } else {
     if (m.thought) bubble.append(h('details', { class: 'thought', open: openThoughts.has(m.id), ontoggle: (e) => { if (e.target.open) openThoughts.add(m.id); else openThoughts.delete(m.id); } }, h('summary', { text: '思考' }), h('div', { text: m.thought }),
       h('div', { class: 'thoughtbtns' },
@@ -2851,7 +2856,8 @@ function renderSettings() {
         field('本文の文字サイズ', select(ui, 'fontSize', [['14', '小'], ['16', '標準'], ['18', '大'], ['20', '特大']], save)),
         field('本文の書体', select(ui, 'font', [['gothic', 'ゴシック体（標準）'], ['mincho', '明朝体（小説向け）']], save)),
         field('行の間隔', select(ui, 'lineHeight', [['1.6', '狭め'], ['1.75', '標準'], ['2', '広め'], ['2.3', 'とても広め']], save)),
-        check('paper', 'AIの返事を吹き出しにせず、紙面のように表示する', '長い地の文を読みやすくします。自分の発言と番外は吹き出しのままです。')),
+        check('paper', 'AIの返事を吹き出しにせず、紙面のように表示する', '長い地の文を読みやすくします。自分の発言と番外は吹き出しのままです。'),
+        check('readFoldUser', '読むモードでは、自分の発言をたたんでおく', '最初の一言だけ見え、押すと開きます（もう一度押すとたたみます）。読むモードを出ると元に戻ります。')),
       h('div', { class: 'card' },
         h('strong', { text: '背景画像' }),
         h('div', { class: 'btnrow' },
@@ -3048,8 +3054,11 @@ function keepReadingPosition(change) {
   updateBar();
 }
 function setReading(on) {
+  S.reading = on;
+  S.readOpen = new Set();   // 入るたびに、自分の発言はまたたたんだ状態から
   keepReadingPosition(() => {
     document.body.classList.toggle('reading', on);
+    render();
     $('#btnReadExit').hidden = !on;
     if (on) document.activeElement?.blur?.();
   });
