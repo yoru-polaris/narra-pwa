@@ -85,6 +85,26 @@ const saveSettings = () => db.kvSet('settings', S.settings);
 const activeConn = () => S.settings.connections.find((c) => c.id === S.settings.activeConnId);
 const modelLabel = (c) => (!c ? 'モデル未選択' : c.type === 'dummy' ? 'ダミーAI' : c.model || 'モデル未選択');
 
+// 接続先の色と略称。接続先が増えても、どこにつないでいるか見分けられるように、色と略称をいつもセットで出す
+const CONN_COLORS = [['#3b6ea5', '青'], ['#2e8b57', '緑'], ['#c2476a', '桃'], ['#d98324', '橙'], ['#7b5ea7', '紫'], ['#1a9aa0', '青緑'], ['#a0522d', '茶'], ['#6b7280', '灰']];
+const connColor = (c) => c?.color || CONN_COLORS[Math.max(0, S.settings.connections.indexOf(c)) % CONN_COLORS.length][0];
+const connShort = (c) => (c?.short || '').trim() || (c?.type === 'dummy' ? 'ダミー' : (c?.name || '').trim().slice(0, 4)) || '？';
+const connDot = (c) => h('span', { class: 'cdot', style: `background:${connColor(c)}` });
+const connBadge = (c) => h('span', { class: 'cbadge', style: `background:${connColor(c)}`, text: connShort(c) });
+
+// 最近使った組み合わせ（接続先＋モデル）と、★を付けたもの。モデルを選ぶ画面のいちばん上に出す
+function noteRecent(c) {
+  if (!c || c.type === 'dummy' || !c.model) return;
+  const list = (S.settings.recentModels || []).filter((r) => !(r.connId === c.id && r.model === c.model));
+  S.settings.recentModels = [{ connId: c.id, model: c.model }, ...list].slice(0, 5);
+}
+const isFav = (c, model) => (S.settings.favModels || []).some((r) => r.connId === c.id && r.model === model);
+function toggleFav(c, model) {
+  const list = S.settings.favModels || [];
+  S.settings.favModels = isFav(c, model) ? list.filter((r) => !(r.connId === c.id && r.model === model)) : [...list, { connId: c.id, model }];
+  saveSettings();
+}
+
 const THEMES = {
   auto: ['自動', 'linear-gradient(90deg,#3b6ea5 50%,#2a2d33 50%)'],
   kinari: ['生成り', '#3b6ea5'], aizumi: ['藍墨', '#26437a'], sora: ['空', '#1f78b4'], matcha: ['抹茶', '#3d6b2a'], wakakusa: ['若草', '#5f8f2f'],
@@ -521,7 +541,8 @@ function messageEl(m, index) {
   if (m.side) bubble.append(h('div', { class: 'sidetag' }, icon('spark'), `番外：${m.sideName || '差し込み'}`));
   const more = S.moreFor === m.id;
   const showInfo = ui.showMeta && (!ui.compactTools || more);
-  if (showInfo) bubble.append(h('div', { class: 'meta', text: [`#${index + 1}`, m.model, new Date(m.createdAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' / ') }));
+  const metaConn = m.connId && S.settings.connections.length > 1 && S.settings.connections.find((c) => c.id === m.connId);
+  if (showInfo) bubble.append(h('div', { class: 'meta' }, metaConn && connDot(metaConn), [`#${index + 1}`, m.model, new Date(m.createdAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' / ')));
   if (folded) {
     bubble.append(h('div', { class: 'body', text: expandImages(m.text).replace(IMG_URL, '〔画像〕').trim().slice(0, readShut ? 60 : 200) }));
   } else {
@@ -592,7 +613,8 @@ function render() {
   // 接続先が複数あるときは、同じ名前のモデルを見分けられるよう接続先の名前も出す
   const several = S.settings.connections.length > 1 && activeConn();
   $('#connTag').hidden = !several;
-  $('#connTag').textContent = several ? (activeConn().name || '').slice(0, 5) : '';
+  $('#connTag').textContent = several ? connShort(activeConn()) : '';
+  $('#connTag').style.background = several ? connColor(activeConn()) : '';
   const heroNow = heroOf(S.chat);
   $('#heroChip span').textContent = kindOf(S.chat) === 'consult' ? '相談' : kindOf(S.chat) === 'plain' ? 'ふつう' : heroNow?.name || (kindOf(S.chat) === 'group' ? 'グループ' : '主人公なし');
   $('#heroChip img').hidden = !iconUrl(heroNow?.card);
@@ -1410,6 +1432,8 @@ async function generate(parentId, opts = {}) {
   if (loaded.length) m.loaded = loaded;
   if (opts.side) Object.assign(m, { side: true, sideName: opts.side.name, sideText: opts.side.text });
   m.modelId = conn?.type === 'dummy' ? '' : conn?.model || '';
+  m.connId = conn?.id || '';
+  noteRecent(conn);
   m.model = modelLabel(conn) + (S.settings.connections.length > 1 && conn?.type !== 'dummy' ? `（${conn.name}）` : '');
   const chat = S.chat;
   const msgs = S.msgs;   // このチャットのメッセージ（途中でチャットを切り替えても、こちらを直す）
@@ -1909,7 +1933,7 @@ async function removeChat(c) {
   openDrawer();
 }
 
-function modelEditor(c, onPick, again) {
+function modelEditor(c, onPick, again, star = false) {
   const input = h('input', { type: 'text', placeholder: 'モデル名を入力して追加', autocapitalize: 'off', autocorrect: 'off' });
   const choose = (name) => {
     c.model = name;
@@ -1927,6 +1951,7 @@ function modelEditor(c, onPick, again) {
   return h('div', {},
     c.models.map((name) => h('div', { class: `row ${current(name) ? 'on' : ''}` },
       h('button', { class: 'plain', text: `${current(name) ? '✔ ' : ''}${name}`, onclick: () => choose(name) }),
+      star && h('button', { class: `iconbtn star ${isFav(c, name) ? 'on' : ''}`, text: isFav(c, name) ? '★' : '☆', 'aria-label': isFav(c, name) ? '★を外す' : '★を付ける（いちばん上に出す）', onclick: () => { toggleFav(c, name); again(); } }),
       h('button', { class: 'iconbtn', text: '✕', 'aria-label': '一覧から消す', onclick: () => {
         c.models = c.models.filter((x) => x !== name);
         if (c.model === name) c.model = c.models[0] || '';
@@ -2162,13 +2187,31 @@ function openHeroSheet() {
 
 function openModelSheet() {
   $('#sheetTitle').textContent = 'モデルを選ぶ';
-  const many = S.settings.connections.length > 1;
-  $('#sheetBody').replaceChildren(...S.settings.connections.flatMap((c) => [
-    many && h('p', { class: 'hint', text: c.name || '（名前なし）' }),
-    c.type === 'dummy'
-      ? h('div', { class: `row ${c.id === S.settings.activeConnId ? 'on' : ''}` }, h('button', { class: 'plain', text: `${c.id === S.settings.activeConnId ? '✔ ' : ''}ダミーAI（通信しません）`, onclick: () => { S.settings.activeConnId = c.id; saveSettings(); closePanels(); } }))
-      : modelEditor(c, () => { S.settings.activeConnId = c.id; saveSettings(); closePanels(); }, openModelSheet),
-  ]).filter(Boolean));
+  const conns = S.settings.connections;
+  const use = (c, model) => { S.settings.activeConnId = c.id; if (model) c.model = model; noteRecent(c); saveSettings(); closePanels(); };
+  const isNow = (c, model) => c.id === S.settings.activeConnId && c.model === model;
+  // いちばん上：★を付けたもの → 最近使ったもの（重なりは1つに）
+  const quick = [...(S.settings.favModels || []).map((r) => ({ ...r, fav: true })), ...(S.settings.recentModels || [])]
+    .map((r) => ({ ...r, c: conns.find((k) => k.id === r.connId) }))
+    .filter((r, i, all) => r.c && r.c.models.includes(r.model) && all.findIndex((q) => q.connId === r.connId && q.model === r.model) === i);
+  const quickRow = (r) => h('div', { class: `row quick ${isNow(r.c, r.model) ? 'on' : ''}` },
+    h('button', { class: 'plain withic', onclick: () => use(r.c, r.model) }, connBadge(r.c), h('span', { class: 't', text: `${isNow(r.c, r.model) ? '✔ ' : ''}${r.model}` })),
+    h('button', { class: `iconbtn star ${r.fav ? 'on' : ''}`, text: r.fav ? '★' : '☆', 'aria-label': r.fav ? '★を外す' : '★を付ける', onclick: () => { toggleFav(r.c, r.model); openModelSheet(); } }));
+  $('#sheetBody').replaceChildren(...[
+    quick.length && h('h3', { class: 'grouphead', text: 'よく使う' }),
+    ...quick.map(quickRow),
+    conns.length > 1 && h('h3', { class: 'grouphead', text: '接続先ごと' }),
+    ...conns.map((c) => {
+      const active = c.id === S.settings.activeConnId;
+      const body = c.type === 'dummy'
+        ? h('div', { class: `row ${active ? 'on' : ''}` }, h('button', { class: 'plain', text: `${active ? '✔ ' : ''}ダミーAI（通信しません）`, onclick: () => use(c) }))
+        : modelEditor(c, () => use(c), openModelSheet, true);
+      if (conns.length === 1) return body;
+      return h('details', { class: 'connsec', open: active, style: `--cc:${connColor(c)}` },
+        h('summary', {}, connBadge(c), h('span', { class: 't', text: c.name || '（名前なし）' }), h('small', { text: active ? '使用中' : c.type === 'dummy' ? '' : `${c.models.length}個` })),
+        body);
+    }),
+  ].filter(Boolean));
   show('#sheet');
 }
 
@@ -2364,9 +2407,14 @@ function connCard(c) {
     else { result.textContent = msg; btn.disabled = false; }
   };
 
-  const card = h('details', { class: `card ${isActive ? 'active' : ''}`, open: S.openCard === c.id },
-    h('summary', { text: `${c.name || '（名前なし）'}${isActive ? '　✔ 使用中' : ''}` }),
-    field('名前', bound(c, 'name', () => { saveSettings(); card.querySelector('summary').textContent = `${c.name || '（名前なし）'}${isActive ? '　✔ 使用中' : ''}`; }, { type: 'text' })),
+  const sumText = () => `${c.name || '（名前なし）'}${isActive ? '　✔ 使用中' : ''}`;
+  const card = h('details', { class: `card conncard ${isActive ? 'active' : ''}`, open: S.openCard === c.id, style: `--cc:${connColor(c)}` },
+    h('summary', { class: 'cardsum' }, connBadge(c), h('span', { class: 'sumtext', text: sumText() })),
+    field('名前', bound(c, 'name', () => { saveSettings(); card.querySelector('.sumtext').textContent = sumText(); }, { type: 'text' })),
+    h('div', { class: 'f' }, '色と略称（上のモデルのボタンや、モデルを選ぶ画面で見分けるため）',
+      h('div', { class: 'swatches conncolors' }, CONN_COLORS.map(([color, name]) =>
+        h('button', { class: `swatch ${connColor(c) === color ? 'on' : ''}`, 'aria-label': name, onclick: () => { c.color = color; saveSettings(); again(); render(); } }, h('i', { style: `background:${color}` }), name))),
+      bound(c, 'short', () => { saveSettings(); card.querySelector('.cbadge').textContent = connShort(c); render(); }, { type: 'text', maxLength: 4, placeholder: `略称（2〜4文字。空欄なら「${connShort({ ...c, short: '' })}」）` })),
     field('種類', select(c, 'type', CONN_TYPES, saveSettings, again)),
     !isDummy && field('APIキー', bound(c, 'apiKey', () => { if (c.project && c.projectFor !== keyTag(c.apiKey)) { c.project = ''; c.projectFor = ''; c.projectSrc = ''; const pi = card.querySelector('.projinput'); if (pi) pi.value = ''; } saveSettings(); }, { type: 'password', autocomplete: 'off' }), 'この端末の中だけに保存されます。'),
     !isDummy && !isGemini && field('接続先URL', bound(c, 'baseUrl', saveSettings, { type: 'text', placeholder: DEFAULT_BASE_URL, inputMode: 'url' }), '空欄ならOpenRouterにつなぎます。'),

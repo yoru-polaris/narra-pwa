@@ -554,3 +554,23 @@ button.snippick.on { border-color: var(--accent); background: color-mix(in srgb,
 .bubble.readfold { cursor: pointer; }
 .bubble.readfold .body { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bubble.readfold .body::before { content: '▸ '; color: var(--sub); }
+
+/* 接続先の色と略称 */
+.cdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; flex: none; }
+.cbadge { display: inline-block; flex: none; color: #fff; font-size: 11px; font-weight: 700; line-height: 1.6; padding: 0 7px; border-radius: 6px; margin-right: 8px; white-space: nowrap; }
+#connTag { color: #fff; }
+.conncard { border-left: 5px solid var(--cc, var(--line)); }
+.conncard > summary .sumtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conncolors { margin: 6px 0 8px; }
+details.connsec { border-left: 4px solid var(--cc, var(--line)); padding-left: 10px; margin: 8px 0; }
+details.connsec > summary { display: flex; align-items: center; gap: 4px; padding: 10px 0; cursor: pointer; list-style: none; }
+details.connsec > summary::-webkit-details-marker { display: none; }
+details.connsec > summary .t { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+details.connsec > summary small { color: var(--sub); font-size: 12px; flex: none; }
+.row.quick .plain { display: flex; align-items: center; }
+.row.quick .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iconbtn.star { color: var(--sub); font-size: 18px; }
+.iconbtn.star.on { color: #d98324; }
+.conncolors { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.conncolors .swatch { padding: 6px 2px; font-size: 12px; }
+.conncolors .swatch i { height: 18px; }
