@@ -568,6 +568,8 @@ function messageEl(m, index) {
       h('button', { text: '▶', disabled: i === sibsTop.length - 1 || S.busy, 'aria-label': '次の枝', onclick: () => switchBranch(sibsTop[i + 1], m) }),
       m.label && h('span', { class: 'brlabel', text: m.label })));
   }
+  // 枝の分かれ目でないメッセージのメモは、吹き出しの上に小さく出す（押すと直せる）
+  if (m.label && sibsTop.length < 2) el.append(h('button', { class: 'memotag', onclick: () => nameBranch(m) }, icon('pencil'), m.label));
   el.append(bubble);
 
   // 生成中もボタンの場所は残す（消すと上の中身が縮んで、読んでいる位置がずれるため）。書いている途中の返事だけは出さない
@@ -581,7 +583,7 @@ function messageEl(m, index) {
         h('button', { text: '◀', disabled: idx === 0, 'aria-label': '前の枝', onclick: () => switchBranch(sibs[idx - 1], m) }),
         h('span', { class: 'sib', text: `${idx + 1} / ${sibs.length}` }),
         h('button', { text: '▶', disabled: idx === sibs.length - 1, 'aria-label': '次の枝', onclick: () => switchBranch(sibs[idx + 1], m) }),
-        h('button', { class: `brname ${m.label ? 'has' : ''}`, 'aria-label': '枝に名前を付ける', onclick: () => nameBranch(m) }, icon('pencil'), m.label || '名前'),
+        h('button', { class: `brname ${m.label ? 'has' : ''}`, 'aria-label': 'メモを書く', onclick: () => nameBranch(m) }, icon('pencil'), m.label || 'メモ'),
       );
     }
     tools.append(h('button', { class: 'sym c-fold', text: m.collapsed ? '▸' : '▾', 'aria-label': m.collapsed ? 'ひらく' : 'たたむ', onclick: fold }));
@@ -597,6 +599,7 @@ function messageEl(m, index) {
         h('button', { class: 'c-del', text: '削除', onclick: () => removeMessage(m) }),
         ...(m.side ? [] : [h('button', { class: 'c-art', text: '絵にする', onclick: () => art.openArt({ mode: 'scene', msg: m }) })]),
         ...(m.role === 'assistant' ? [h('button', { class: 'c-snip', text: '抜き書き', onclick: () => snips.openPicker(m) })] : []),
+        ...(sibs.length > 1 ? [] : [h('button', { class: 'c-memo', text: m.label ? 'メモを直す' : 'メモ', onclick: () => nameBranch(m) })]),
         h('span', { class: 'cnt', text: `${m.text.length.toLocaleString()} / ${S.totalChars.toLocaleString()}字` }),
       );
     }
@@ -721,7 +724,7 @@ async function setBg(file) {
 // 枝分かれの全体図。一本道の区間を1行にまとめ、分岐するたびに一段下げて表示する。
 // 枝の名前（自分で付ける一行メモ）。枝の最初のメッセージに付け、ツリーと ◀ ▶ の横に出す。
 async function nameBranch(m, after) {
-  const name = prompt('この枝の名前（一行メモ）\n例: 怒るルート、素直に謝る\n空にすると消えます。', m.label || '');
+  const name = prompt('このメッセージのメモ（一行）\n例: 怒るルート、告白、ここから夜の場面\nツリーにも出ます。空にすると消えます。', m.label || '');
   if (name == null) return;
   const v = name.trim().slice(0, 40);
   if (v) m.label = v; else delete m.label;
@@ -739,7 +742,8 @@ function openTree() {
     let count = 1;
     for (;;) {
       const kids = childrenOf(node.id);
-      if (kids.length !== 1) {
+      // 分かれ目と、次のメッセージにメモがあるところで行を分ける（どのメモもツリーに出るように）
+      if (kids.length !== 1 || kids[0].label) {
         rows.push({ start, last: node, count, depth, kids });
         kids.forEach((k) => walk(k, depth + 1));
         return;
@@ -767,7 +771,7 @@ function openTree() {
         h('div', { class: `t ${r.start.label ? 'named' : ''}` }, icon(r.start.role === 'user' ? 'user' : 'ai'), r.start.label || expandImages(r.start.text).replace(IMG_URL, '〔画像〕').replace(/\s+/g, ' ').slice(0, 60) || '（添付のみ）'),
         r.start.label && h('div', { class: 'd', text: expandImages(r.start.text).replace(IMG_URL, '〔画像〕').replace(/\s+/g, ' ').slice(0, 50) }),
         h('div', { class: 'd', text: `${r.count} 件${r.kids.length ? `　→ ここから ${r.kids.length} つに分岐` : '　・枝の先'}${onPath.has(r.last.id) && !r.kids.length ? '　✔ 今ここ' : ''}　${stamp(r.last.createdAt)}` })),
-      h('button', { class: 'iconbtn', 'aria-label': 'この枝に名前を付ける', onclick: () => nameBranch(r.start, openTree) }, icon('pencil')),
+      h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(r.start, openTree) }, icon('pencil')),
       h('button', { class: 'iconbtn', 'aria-label': 'この枝を削除', onclick: async () => { await removeMessage(r.start); if (!$('#sheet').hidden) openTree(); } }, icon('trash')))),
   );
   show('#sheet');

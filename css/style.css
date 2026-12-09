@@ -574,3 +574,8 @@ details.connsec > summary small { color: var(--sub); font-size: 12px; flex: none
 .conncolors { grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .conncolors .swatch { padding: 6px 2px; font-size: 12px; }
 .conncolors .swatch i { height: 18px; }
+
+/* メッセージのメモ */
+.msg .memotag { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--accent); font-size: 12px; font-weight: 700; padding: 0 2px 2px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .memotag .ic { width: 13px; height: 13px; margin: 0; }
+.msg.user .memotag { align-self: flex-end; margin-left: auto; display: flex; }
