@@ -738,8 +738,10 @@ async function nameBranch(m, after) {
 // 今見ている枝は開いたまま、ほかの枝の先は「▸ この先 n件」とたたんでおく。上の切り替えで「メモだけ」の一覧にもできる。
 function openTree(mode = S.treeMode || 'branches', opened = S.treeChat === S.chat.id && S.treeOpened ? S.treeOpened : new Set()) {
   S.treeMode = mode;
+  if (S.treeChat !== S.chat.id) S.treePeek = new Set();
   S.treeChat = S.chat.id;   // 開いた「この版の続き」と見ていた位置は、同じチャットで開き直したときに戻す
   S.treeOpened = opened;
+  const peek = (S.treePeek ||= new Set());   // その場でのぞいている版
   $('#sheetTitle').textContent = '分岐ツリー';
   const path = pathTo(S.chat.leafId);
   const onPath = new Set(path.map((m) => m.id));
@@ -786,6 +788,7 @@ function openTree(mode = S.treeMode || 'branches', opened = S.treeChat === S.cha
     $(`#messages [data-id="${m.id}"]`)?.scrollIntoView({ block: 'start' });
   };
   const again = () => openTree(mode, opened);
+  const keepSheet = (fn) => { const y = $('#sheetBody').scrollTop; fn(); $('#sheetBody').scrollTop = y; };
   const conns = S.settings.connections;
 
   let lastDay = '';
@@ -797,14 +800,22 @@ function openTree(mode = S.treeMode || 'branches', opened = S.treeChat === S.cha
   };
 
   // 版の行
+  // のぞき見：返事は後半（最後の数百字）、自分の発言は頭から。ツリーから出ずに見比べられる
+  const peekText = (m) => {
+    const t = expandImages(m.text).replace(IMG_URL, '〔画像〕').trim();
+    if (t.length <= 420) return t;
+    return m.role === 'user' ? `${t.slice(0, 420)}…` : `…${t.slice(-420)}`;
+  };
   const versionRow = (m, i, all, level) => {
     const here = onPath.has(m.id);
     const conn = m.connId && conns.find((c) => c.id === m.connId);
     const more = !here && childrenOf(m.id).length ? size(m.id) - 1 : 0;
     const open = opened.has(m.id);
+    const peeking = peek.has(m.id);
+    const indent = level ? `margin-left:${Math.min(level, 4) * 12}px` : '';
     return [
-      h('div', { class: `treever ${here ? 'on' : ''}`, style: level ? `margin-left:${Math.min(level, 4) * 12}px` : '' },
-        h('button', { class: 'plain', onclick: () => go(m) },
+      h('div', { class: `treever ${here ? 'on' : ''} ${peeking ? 'peeking' : ''}`, style: indent },
+        h('button', { class: 'plain', 'aria-expanded': String(peeking), onclick: () => { if (peeking) peek.delete(m.id); else peek.add(m.id); keepSheet(again); } },
           h('div', { class: 'vhead' },
             h('span', { class: 'vno', text: `${here ? '✔ ' : ''}${i + 1}/${all.length}` }),
             conn && conns.length > 1 && connBadge(conn),
@@ -813,7 +824,12 @@ function openTree(mode = S.treeMode || 'branches', opened = S.treeChat === S.cha
           h('div', { class: 'vline', text: lineOf(m, all) })),
         h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(m, again) }, icon('pencil')),
         h('button', { class: 'iconbtn', 'aria-label': 'この版を削除', onclick: async () => { await removeMessage(m); if (!$('#sheet').hidden) again(); } }, icon('trash'))),
-      more > 0 && h('button', { class: 'treemore', style: `margin-left:${Math.min(level, 4) * 12 + 14}px`, text: `${open ? '▾' : '▸'} この版の続き ${more}件${forks(m.id) ? `（うち分かれ目 ${forks(m.id)}か所）` : ''}`, onclick: () => { if (open) opened.delete(m.id); else opened.add(m.id); again(); } }),
+      peeking && h('div', { class: 'treepeek', style: indent },
+        h('div', { class: 'ptext', text: peekText(m) || '（添付のみ）' }),
+        h('div', { class: 'btnrow' },
+          h('button', { class: here ? '' : 'primary', text: here ? '今読んでいる版。この場所へ飛ぶ' : 'この版で読む（切り替える）', onclick: () => go(m) }),
+          h('button', { text: '閉じる', onclick: () => { peek.delete(m.id); keepSheet(again); } }))),
+      more > 0 && h('button', { class: 'treemore', style: `margin-left:${Math.min(level, 4) * 12 + 14}px`, text: `${open ? '▾' : '▸'} この版の続き ${more}件${forks(m.id) ? `（うち分かれ目 ${forks(m.id)}か所）` : ''}`, onclick: () => { if (open) opened.delete(m.id); else opened.add(m.id); keepSheet(again); } }),
       open && !here && walk(m, level + 1),
     ];
   };
@@ -867,7 +883,7 @@ function openTree(mode = S.treeMode || 'branches', opened = S.treeChat === S.cha
     h('div', { class: 'kindseg' },
       h('button', { class: mode === 'branches' ? 'on' : '', text: '分かれ目', onclick: () => openTree('branches', opened) }),
       h('button', { class: mode === 'memos' ? 'on' : '', text: 'メモだけ', onclick: () => openTree('memos', opened) })),
-    h('p', { class: 'hint', text: S.msgs.size ? `全部で ${S.msgs.size} 件、枝の先は ${leaves} 本。#は会話の何番目か。版を押すと、その版に切り替わって飛びます。` : 'まだメッセージがありません。' }),
+    h('p', { class: 'hint', text: S.msgs.size ? `全部で ${S.msgs.size} 件、枝の先は ${leaves} 本。#は会話の何番目か。版を押すと、その場で中身をのぞけます（切り替えるのは「この版で読む」）。` : 'まだメッセージがありません。' }),
     ...body,
     mode === 'branches' && S.msgs.size && !body.some((x) => x?.classList?.contains('treefork')) && h('p', { class: 'hint', text: 'まだ分かれ目はありません（再生成や編集で版が増えると、ここに並びます）。' }),
   ].flat(Infinity).filter(Boolean));
