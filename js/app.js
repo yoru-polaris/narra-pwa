@@ -736,8 +736,10 @@ async function nameBranch(m, after) {
 // 分岐ツリー：会話の流れの順に「分かれ目」ごとに区切って、版を並べる。
 // 左に会話の何番目か（#n）と日付の区切りを出し、版ごとに版番号・モデル・文字数・最後の一文・メモを出す。
 // 今見ている枝は開いたまま、ほかの枝の先は「▸ この先 n件」とたたんでおく。上の切り替えで「メモだけ」の一覧にもできる。
-function openTree(mode = S.treeMode || 'branches', opened = new Set()) {
+function openTree(mode = S.treeMode || 'branches', opened = S.treeChat === S.chat.id && S.treeOpened ? S.treeOpened : new Set()) {
   S.treeMode = mode;
+  S.treeChat = S.chat.id;   // 開いた「この版の続き」と見ていた位置は、同じチャットで開き直したときに戻す
+  S.treeOpened = opened;
   $('#sheetTitle').textContent = '分岐ツリー';
   const path = pathTo(S.chat.leafId);
   const onPath = new Set(path.map((m) => m.id));
@@ -758,12 +760,23 @@ function openTree(mode = S.treeMode || 'branches', opened = new Set()) {
     return same(d, today) ? `${md}（今日）` : same(d, y) ? `${md}（昨日）` : md;
   };
   const textOf = (m) => expandImages(m.text).replace(IMG_URL, '〔画像〕').replace(/\s+/g, ' ').trim();
-  const lastLine = (m) => {
-    const list = sentences(textOf(m));
-    const t = m.role === 'user' ? list[0] : list[list.length - 1];
-    return t ? (t.length > 60 ? `${t.slice(0, 60)}…` : t) : '（添付のみ）';
+  // 一文を選ぶ。マークダウンの記号（** や行頭の * 、[ ] など）を外し、文字が4つ以上ある文だけを候補にする
+  const clean = (t) => t.replace(/\*\*|__|`+|#+\s/g, '').replace(/(^|\s)[*・-]\s+/g, '$1').replace(/[[\]]/g, '').replace(/。[!！?？]+$/, '。').trim();
+  const meaningful = (t) => (t.match(/[A-Za-z0-9\u3040-\u30FF\u3400-\u9FFF]/g) || []).length >= 4;
+  const sentsOf = (m) => sentences(expandImages(m.text).replace(IMG_URL, '〔画像〕')).map(clean).filter(meaningful);   // 改行でも区切る
+  const cut = (t) => (t.length > 60 ? `${t.slice(0, 60)}…` : t);
+  // 返事は最後の一文。自分の発言は書き出し。ただし、同じところで分かれた版どうしで書き出しがまったく同じなら、違い始める文から出す
+  const lineOf = (m, all) => {
+    const list = sentsOf(m);
+    if (!list.length) return textOf(m) ? cut(clean(textOf(m))) : '（添付のみ）';
+    if (m.role !== 'user') return `→ ${cut(list[list.length - 1])}`;
+    const others = all.filter((k) => k !== m && k.role === 'user').map(sentsOf);
+    let skip = 0;
+    while (others.length && skip < list.length - 1 && others.every((o) => o[skip] === list[skip])) skip++;
+    return `${skip ? '…' : ''}${cut(list[skip])}`;
   };
   const go = (m) => {
+    S.treeScroll = $('#sheetBody').scrollTop;
     if (!onPath.has(m.id)) S.chat.leafId = deepest(m.id);
     const p = pathTo(S.chat.leafId);
     S.showCount = Math.max(S.showCount || PAGE, p.length - p.findIndex((k) => k.id === m.id) + 2);
@@ -797,10 +810,10 @@ function openTree(mode = S.treeMode || 'branches', opened = new Set()) {
             conn && conns.length > 1 && connBadge(conn),
             h('span', { class: 'vlen', text: `${m.role === 'user' ? '自分・' : ''}${m.text.length.toLocaleString()}字` }),
             m.label && h('span', { class: 'vmemo', text: m.label })),
-          h('div', { class: 'vline', text: `${m.role === 'user' ? '' : '→ '}${lastLine(m)}` })),
+          h('div', { class: 'vline', text: lineOf(m, all) })),
         h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(m, again) }, icon('pencil')),
         h('button', { class: 'iconbtn', 'aria-label': 'この版を削除', onclick: async () => { await removeMessage(m); if (!$('#sheet').hidden) again(); } }, icon('trash'))),
-      more > 0 && h('button', { class: 'treemore', style: `margin-left:${Math.min(level, 4) * 12 + 14}px`, text: `${open ? '▾' : '▸'} この先 ${more}件${forks(m.id) ? `（分かれ目 ${forks(m.id)}）` : ''}`, onclick: () => { if (open) opened.delete(m.id); else opened.add(m.id); again(); } }),
+      more > 0 && h('button', { class: 'treemore', style: `margin-left:${Math.min(level, 4) * 12 + 14}px`, text: `${open ? '▾' : '▸'} この版の続き ${more}件${forks(m.id) ? `（うち分かれ目 ${forks(m.id)}か所）` : ''}`, onclick: () => { if (open) opened.delete(m.id); else opened.add(m.id); again(); } }),
       open && !here && walk(m, level + 1),
     ];
   };
@@ -830,7 +843,7 @@ function openTree(mode = S.treeMode || 'branches', opened = new Set()) {
   const memoRow = (m, level = 0) => h('div', { class: `treememo ${onPath.has(m.id) ? 'on' : ''}`, style: level ? `margin-left:${Math.min(level, 4) * 12}px` : '' },
     h('button', { class: 'plain', onclick: () => go(m) },
       h('div', { class: 'vhead' }, h('b', { text: `#${posOf(m)}` }), h('span', { class: 'vmemo', text: m.label })),
-      h('div', { class: 'vline', text: textOf(m).slice(0, 60) || '（添付のみ）' })),
+      h('div', { class: 'vline', text: cut(clean(textOf(m))) || '（添付のみ）' })),
     h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(m, again) }, icon('pencil')));
 
   let body = [];
@@ -859,6 +872,7 @@ function openTree(mode = S.treeMode || 'branches', opened = new Set()) {
     mode === 'branches' && S.msgs.size && !body.some((x) => x?.classList?.contains('treefork')) && h('p', { class: 'hint', text: 'まだ分かれ目はありません（再生成や編集で版が増えると、ここに並びます）。' }),
   ].flat(Infinity).filter(Boolean));
   show('#sheet');
+  if (S.treeScroll) { $('#sheetBody').scrollTop = S.treeScroll; S.treeScroll = 0; }   // 版に飛んだあと開き直したら、同じ位置から
 }
 
 const SUMMARY_PROMPT = `あなたは物語の記録係です。渡される小説・ロールプレイの本文を、続きを書くための「あらすじ」にまとめてください。
