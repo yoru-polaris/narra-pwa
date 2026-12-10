@@ -2,7 +2,7 @@ import { db, uid } from './db.js';
 import { streamChat, setSession, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { initArt, ART_DEFAULTS } from './art.js';
-import { initSnips } from './snips.js';
+import { initSnips, sentences } from './snips.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
 
@@ -733,47 +733,131 @@ async function nameBranch(m, after) {
   after?.();
 }
 
-function openTree() {
+// 分岐ツリー：会話の流れの順に「分かれ目」ごとに区切って、版を並べる。
+// 左に会話の何番目か（#n）と日付の区切りを出し、版ごとに版番号・モデル・文字数・最後の一文・メモを出す。
+// 今見ている枝は開いたまま、ほかの枝の先は「▸ この先 n件」とたたんでおく。上の切り替えで「メモだけ」の一覧にもできる。
+function openTree(mode = S.treeMode || 'branches', opened = new Set()) {
+  S.treeMode = mode;
   $('#sheetTitle').textContent = '分岐ツリー';
-  const onPath = new Set(pathTo(S.chat.leafId).map((m) => m.id));
-  const rows = [];
-  const walk = (start, depth) => {
-    let node = start;
-    let count = 1;
-    for (;;) {
-      const kids = childrenOf(node.id);
-      // 分かれ目と、次のメッセージにメモがあるところで行を分ける（どのメモもツリーに出るように）
-      if (kids.length !== 1 || kids[0].label) {
-        rows.push({ start, last: node, count, depth, kids });
-        kids.forEach((k) => walk(k, depth + 1));
-        return;
-      }
-      node = kids[0];
-      count++;
-    }
+  const path = pathTo(S.chat.leafId);
+  const onPath = new Set(path.map((m) => m.id));
+  const nth = new Map();   // 会話の何番目か（根から数える）
+  const posOf = (m) => {
+    if (nth.has(m.id)) return nth.get(m.id);
+    const p = m.parentId && S.msgs.get(m.parentId);
+    const n = p ? posOf(p) + 1 : 1;
+    nth.set(m.id, n);
+    return n;
   };
-  childrenOf(null).forEach((root) => walk(root, 0));
-
-  const jump = (row) => {
-    if (!onPath.has(row.last.id)) S.chat.leafId = deepest(row.last.id);
+  const size = (id) => { let n = 1; for (const k of childrenOf(id)) n += size(k.id); return n; };
+  const forks = (id) => { let n = 0; for (const k of childrenOf(id)) { const kids = childrenOf(k.id); n += (kids.length > 1 ? 1 : 0) + forks(k.id); } return n; };
+  const dayLabel = (t) => {
+    const d = new Date(t); const today = new Date(); const y = new Date(Date.now() - 864e5);
+    const same = (a, b2) => a.toDateString() === b2.toDateString();
+    const md = d.toLocaleDateString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' });
+    return same(d, today) ? `${md}（今日）` : same(d, y) ? `${md}（昨日）` : md;
+  };
+  const textOf = (m) => expandImages(m.text).replace(IMG_URL, '〔画像〕').replace(/\s+/g, ' ').trim();
+  const lastLine = (m) => {
+    const list = sentences(textOf(m));
+    const t = m.role === 'user' ? list[0] : list[list.length - 1];
+    return t ? (t.length > 60 ? `${t.slice(0, 60)}…` : t) : '（添付のみ）';
+  };
+  const go = (m) => {
+    if (!onPath.has(m.id)) S.chat.leafId = deepest(m.id);
     const p = pathTo(S.chat.leafId);
-    S.showCount = Math.max(S.showCount || PAGE, p.length - p.findIndex((m) => m.id === row.start.id) + 2);
+    S.showCount = Math.max(S.showCount || PAGE, p.length - p.findIndex((k) => k.id === m.id) + 2);
     S.error = '';
     closePanels();
     saveChat();
-    $(`#messages [data-id="${row.start.id}"]`)?.scrollIntoView({ block: 'start' });
+    $(`#messages [data-id="${m.id}"]`)?.scrollIntoView({ block: 'start' });
   };
-  const leaves = rows.filter((r) => !r.kids.length).length;
-  $('#sheetBody').replaceChildren(
-    h('p', { class: 'hint', text: rows.length ? `全部で ${S.msgs.size} 件、枝の先は ${leaves} 本あります。行をタップするとその枝に切り替わります。` : 'まだメッセージがありません。' }),
-    ...rows.map((r) => h('div', { class: `treerow ${onPath.has(r.start.id) ? 'on' : ''}`, style: `margin-left:${Math.min(r.depth, 8) * 14}px` },
-      h('button', { class: 'plain', onclick: () => jump(r) },
-        h('div', { class: `t ${r.start.label ? 'named' : ''}` }, icon(r.start.role === 'user' ? 'user' : 'ai'), r.start.label || expandImages(r.start.text).replace(IMG_URL, '〔画像〕').replace(/\s+/g, ' ').slice(0, 60) || '（添付のみ）'),
-        r.start.label && h('div', { class: 'd', text: expandImages(r.start.text).replace(IMG_URL, '〔画像〕').replace(/\s+/g, ' ').slice(0, 50) }),
-        h('div', { class: 'd', text: `${r.count} 件${r.kids.length ? `　→ ここから ${r.kids.length} つに分岐` : '　・枝の先'}${onPath.has(r.last.id) && !r.kids.length ? '　✔ 今ここ' : ''}　${stamp(r.last.createdAt)}` })),
-      h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(r.start, openTree) }, icon('pencil')),
-      h('button', { class: 'iconbtn', 'aria-label': 'この枝を削除', onclick: async () => { await removeMessage(r.start); if (!$('#sheet').hidden) openTree(); } }, icon('trash')))),
-  );
+  const again = () => openTree(mode, opened);
+  const conns = S.settings.connections;
+
+  let lastDay = '';
+  const dayRow = (t) => {
+    const d = dayLabel(t);
+    if (d === lastDay) return null;
+    lastDay = d;
+    return h('div', { class: 'treeday', text: d });
+  };
+
+  // 版の行
+  const versionRow = (m, i, all, level) => {
+    const here = onPath.has(m.id);
+    const conn = m.connId && conns.find((c) => c.id === m.connId);
+    const more = !here && childrenOf(m.id).length ? size(m.id) - 1 : 0;
+    const open = opened.has(m.id);
+    return [
+      h('div', { class: `treever ${here ? 'on' : ''}`, style: level ? `margin-left:${Math.min(level, 4) * 12}px` : '' },
+        h('button', { class: 'plain', onclick: () => go(m) },
+          h('div', { class: 'vhead' },
+            h('span', { class: 'vno', text: `${here ? '✔ ' : ''}${i + 1}/${all.length}` }),
+            conn && conns.length > 1 && connBadge(conn),
+            h('span', { class: 'vlen', text: `${m.role === 'user' ? '自分・' : ''}${m.text.length.toLocaleString()}字` }),
+            m.label && h('span', { class: 'vmemo', text: m.label })),
+          h('div', { class: 'vline', text: `${m.role === 'user' ? '' : '→ '}${lastLine(m)}` })),
+        h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(m, again) }, icon('pencil')),
+        h('button', { class: 'iconbtn', 'aria-label': 'この版を削除', onclick: async () => { await removeMessage(m); if (!$('#sheet').hidden) again(); } }, icon('trash'))),
+      more > 0 && h('button', { class: 'treemore', style: `margin-left:${Math.min(level, 4) * 12 + 14}px`, text: `${open ? '▾' : '▸'} この先 ${more}件${forks(m.id) ? `（分かれ目 ${forks(m.id)}）` : ''}`, onclick: () => { if (open) opened.delete(m.id); else opened.add(m.id); again(); } }),
+      open && !here && walk(m, level + 1),
+    ];
+  };
+
+  // start から下へたどり、分かれ目とメモの行を作る。今の枝の上では、今見ている版を、ほかでは最初の版をたどる
+  function walk(start, level) {
+    const out = [];
+    let cur = start;
+    for (;;) {
+      const kids = childrenOf(cur.id);
+      if (!kids.length) break;
+      if (kids.length > 1) {
+        out.push(dayRow(Math.min(...kids.map((k) => k.createdAt))),
+          h('div', { class: 'treefork', style: level ? `margin-left:${Math.min(level, 4) * 12}px` : '' }, h('b', { text: `#${posOf(kids[0])}` }), `　ここで ${kids.length} つに分かれる`),
+          ...kids.flatMap((k, i) => versionRow(k, i, kids, level)));
+        cur = kids.find((k) => onPath.has(k.id)) || kids[0];
+        if (!onPath.has(cur.id) && level === 0) break;
+        if (!onPath.has(cur.id)) break;   // 開いた枝の中では、次の分かれ目は「この先」を開いたときに出す
+        continue;
+      }
+      cur = kids[0];
+      if (cur.label) out.push(dayRow(cur.createdAt), memoRow(cur, level));
+    }
+    return out;
+  }
+
+  const memoRow = (m, level = 0) => h('div', { class: `treememo ${onPath.has(m.id) ? 'on' : ''}`, style: level ? `margin-left:${Math.min(level, 4) * 12}px` : '' },
+    h('button', { class: 'plain', onclick: () => go(m) },
+      h('div', { class: 'vhead' }, h('b', { text: `#${posOf(m)}` }), h('span', { class: 'vmemo', text: m.label })),
+      h('div', { class: 'vline', text: textOf(m).slice(0, 60) || '（添付のみ）' })),
+    h('button', { class: 'iconbtn', 'aria-label': 'メモを書く', onclick: () => nameBranch(m, again) }, icon('pencil')));
+
+  let body = [];
+  if (mode === 'memos') {
+    const list = [...S.msgs.values()].filter((m) => m.label).sort((a, b) => posOf(a) - posOf(b) || a.createdAt - b.createdAt);
+    body = list.flatMap((m) => [dayRow(m.createdAt), memoRow(m)]);
+    if (!list.length) body = [h('p', { class: 'hint', text: 'メモはまだありません。返事の下の「メモ」から書けます。' })];
+  } else {
+    const roots = childrenOf(null);
+    if (roots.length > 1) {
+      body.push(dayRow(roots[0].createdAt), h('div', { class: 'treefork' }, h('b', { text: '#1' }), `　ここで ${roots.length} つに分かれる`), ...roots.flatMap((k, i) => versionRow(k, i, roots, 0)));
+      const r = roots.find((k) => onPath.has(k.id));
+      if (r) body.push(...walk(r, 0));
+    } else if (roots[0]) {
+      if (roots[0].label) body.push(dayRow(roots[0].createdAt), memoRow(roots[0]));
+      body.push(...walk(roots[0], 0));
+    }
+  }
+  const leaves = [...S.msgs.values()].filter((m) => !childrenOf(m.id).length).length;
+  $('#sheetBody').replaceChildren(...[
+    h('div', { class: 'kindseg' },
+      h('button', { class: mode === 'branches' ? 'on' : '', text: '分かれ目', onclick: () => openTree('branches', opened) }),
+      h('button', { class: mode === 'memos' ? 'on' : '', text: 'メモだけ', onclick: () => openTree('memos', opened) })),
+    h('p', { class: 'hint', text: S.msgs.size ? `全部で ${S.msgs.size} 件、枝の先は ${leaves} 本。#は会話の何番目か。版を押すと、その版に切り替わって飛びます。` : 'まだメッセージがありません。' }),
+    ...body,
+    mode === 'branches' && S.msgs.size && !body.some((x) => x?.classList?.contains('treefork')) && h('p', { class: 'hint', text: 'まだ分かれ目はありません（再生成や編集で版が増えると、ここに並びます）。' }),
+  ].flat(Infinity).filter(Boolean));
   show('#sheet');
 }
 
