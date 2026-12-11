@@ -1,5 +1,5 @@
 import { db, uid } from './db.js';
-import { streamChat, setSession, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
+import { streamChat, probeDeferred, setSession, CONN_TYPES, DEFAULT_BASE_URL, GEMINI_BASE_URL, readNetLog, clearNetLog, keyTag, projectFor, vertexUrl, onProjectLearned, setMasks, maskText, onMaskLearned } from './api.js';
 import { initPhone } from './phone.js';
 import { initArt, ART_DEFAULTS } from './art.js';
 import { initSnips, sentences } from './snips.js';
@@ -2569,6 +2569,25 @@ c.type === 'vertex' && h('div', { class: 'connstatus' },
     h('div', { class: 'btnrow' },
       !isActive && h('button', { class: 'primary', text: 'この接続を使う', onclick: () => { S.settings.activeConnId = c.id; saveSettings(); again(); } }),
       h('button', { text: '接続テスト', onclick: (e) => test(e.target) }),
+      c.type === 'vertex' && h('button', { text: '遅延ティアが使えるか試す', onclick: async (e) => {
+        const btn = e.target;
+        btn.disabled = true;
+        result.textContent = '遅延ティアに短い依頼を送っています…';
+        let msg;
+        try {
+          const r = await probeDeferred(c);
+          const ok = r.status && r.tier === 'deferred';
+          msg = ok
+            ? `【使えます】遅延ティアで受け付けられました（状態：${r.status}）。\n${r.cancelled === 'cancelled' ? '確認のための依頼は、順番待ちのうちに取り消しました（料金はかかりません）。' : r.cancelled || '依頼はすでに終わっていたので、取り消しは不要でした。'}`
+            : `【注意】返事は来ましたが、遅延ティアとして受け付けられたか分かりませんでした。\n状態：${r.status || '不明'}／ティア：${r.tier || '不明'}${r.cancelled ? `\n取り消し：${r.cancelled}` : ''}`;
+        } catch (err) {
+          const auth = err.status === 401 || err.status === 403;
+          msg = `【使えません】${err.message}${auth ? '\n\nAPIキーでは、遅延ティアの窓口（Interactions API）を使えない可能性が高いです。Google アカウントでのログインが必要な方式のようです。' : ''}`;
+        }
+        result.textContent = msg;
+        testResults.set(c.id, msg);
+        btn.disabled = false;
+      } }),
       h('button', { class: 'danger', text: '削除', onclick: () => {
         if (!confirm(`接続先「${c.name}」を削除しますか？`)) return;
         S.settings.connections = S.settings.connections.filter((x) => x !== c);

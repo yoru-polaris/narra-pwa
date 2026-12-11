@@ -139,6 +139,28 @@ export function projectFor(conn) {
   return p && conn.projectFor === keyTag(conn.apiKey) ? p : '';
 }
 
+// 遅延ティア（Interactions API・service_tier: "deferred"）が、この API キーで使えるかの確認。
+// ごく短い依頼を1つ送り、受け付けられたら、順番待ちのうちにすぐ取り消す（順番待ちのうちに取り消した分は料金がかからない）。
+// 遅延ティアは global の送り先だけ。プロジェクトが分かっていないと送れない。
+export async function probeDeferred(conn) {
+  const project = projectFor(conn);
+  if (!project) throw new Error('まだプロジェクトが分かっていません。先に普通の「接続テスト」をして、プロジェクトを覚えさせてください（リージョンを global にしておくと確実です）。');
+  const base = `https://aiplatform.googleapis.com/v1/projects/${encodeURIComponent(project)}/locations/global/interactions`;
+  const headers = { 'x-goog-api-key': conn.apiKey.trim() };
+  const resp = await post(base, headers, { model: conn.model.trim(), input: 'OKとだけ返してください。', service_tier: 'deferred', background: true, store: true }, undefined, { purpose: '遅延ティアの確認', conn: conn.name });
+  const data = await resp.json().catch(() => ({}));
+  let cancelled = '';
+  if (data.id && ['queued', 'in_progress'].includes(data.status)) {
+    try {
+      const r = await post(`${base}/${encodeURIComponent(data.id)}/cancel`, headers, {}, undefined, { purpose: '遅延ティアの取り消し', conn: conn.name });
+      cancelled = (await r.json().catch(() => ({}))).status || 'cancelled';
+    } catch (e) {
+      cancelled = `取り消せませんでした：${e.message}`;
+    }
+  }
+  return { status: data.status || '', tier: data.service_tier || '', id: data.id || '', cancelled };
+}
+
 // Vertex の呼び先。
 // ・リージョンを指定しない：プロジェクトを入れない短い形（キーの持ち主のプロジェクトの既定の場所で動く）
 // ・リージョンを指定する：projects/プロジェクト/locations/リージョン の形。プロジェクトがまだ分からないときは短い形で一度呼び、
