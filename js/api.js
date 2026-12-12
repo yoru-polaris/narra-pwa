@@ -161,6 +161,91 @@ export async function probeDeferred(conn) {
   return { status: data.status || '', tier: data.service_tier || '', id: data.id || '', cancelled };
 }
 
+// ---------- 遅延ティア（中継を通す） ----------
+// 遅延ティアは API キーを受け付けないので、通行証を作れる中継（relay/deferred-worker.js）に送る。
+// 送ると「順番待ち」の番号が返り、あとで様子を見に行って、できていたら受け取る。
+// 伏せ字は、送るときに置き換え、受け取った返事を元に戻す（streamChat と同じ）。
+const relayBase = (conn) => (conn.deferredUrl || '').trim().replace(/\/+$/, '');
+async function relay(conn, path, method, body, purpose) {
+  const base = relayBase(conn);
+  if (!base) throw new Error('遅延ティア用の中継のURLが入っていません。接続先の「遅延で送る」の欄に入れてください。');
+  // 通信の見出しには英数字しか入らないので、日本語の合言葉でも送れるよう符号化する（中継で元に戻す）
+  const headers = { 'x-relay-token': encodeURIComponent((conn.deferredToken || '').trim()) };
+  if (method === 'POST') return (await post(`${base}${path}`, headers, body || {}, undefined, { purpose, conn: conn.name })).json();
+  const entry = { at: Date.now(), purpose, conn: conn.name, host: '遅延の中継', model: conn.model, kb: 0, masked: 0, project: '' };
+  let resp;
+  try {
+    resp = await fetch(`${base}${path}`, { headers });
+  } catch (e) {
+    Object.assign(entry, { status: '通信失敗', ms: Date.now() - entry.at });
+    logNet(entry);
+    const err = new Error(`通信できませんでした。電波の状態や中継のURLを確認してください。\n（${e.message}）`);
+    err.retryable = true;
+    throw err;
+  }
+  Object.assign(entry, { status: resp.status, ms: Date.now() - entry.at });
+  logNet(entry);
+  if (!resp.ok) await fail(resp);
+  return resp.json();
+}
+
+// 会話を Interactions API の形（role と content の並び）にする。続けて同じ話し手が来たら1つにまとめる
+function toTurns(messages) {
+  const out = [];
+  for (const m of messages) {
+    const parts = [...(m.text ? [{ type: 'text', text: m.text }] : []), ...(m.images || []).map((i) => ({ type: 'image', data: i.data, mime_type: i.mime }))];
+    if (!parts.length) continue;
+    const role = m.role === 'assistant' ? 'model' : 'user';
+    if (out.at(-1)?.role === role) out.at(-1).content.push(...parts);
+    else out.push({ role, content: parts });
+  }
+  return out;
+}
+const flatten = (messages) => messages.filter((m) => m.text).map((m) => `【${m.role === 'assistant' ? 'AI' : 'ユーザー'}】\n${m.text}`).join('\n\n');
+
+export async function deferredCreate(conn, { system, messages }) {
+  const pairs = maskPairs;
+  const sys0 = pairs.length ? maskText(system || '', pairs) : (system || '');
+  const sys = maskOpts.keepHint ? [sys0, maskOpts.keepHint].filter(Boolean).join('\n\n') : sys0;
+  const msgs = messages.map((m) => ({ ...m, text: pairs.length ? maskText(m.text || '', pairs) : (m.text || '') }));
+  const config = {};
+  if (num(conn.temperature) !== undefined) config.temperature = num(conn.temperature);
+  if (num(conn.maxTokens) !== undefined) config.max_output_tokens = num(conn.maxTokens);
+  const body = (input) => ({ model: conn.model.trim(), input, ...(sys ? { system_instruction: sys } : {}), ...(Object.keys(config).length ? { generation_config: config } : {}) });
+  try {
+    const data = await relay(conn, '/interactions', 'POST', body(toTurns(msgs)), '遅延で送る');
+    return { id: data.id, status: data.status, flat: false };
+  } catch (e) {
+    if (e.status !== 400) throw e;
+    // 会話の並びの形を受け付けなかったときは、1つの文章にまとめて送り直す
+    const data = await relay(conn, '/interactions', 'POST', body(flatten(msgs)), '遅延で送る（まとめ）');
+    return { id: data.id, status: data.status, flat: true };
+  }
+}
+export const deferredGet = (conn, id) => relay(conn, `/interactions/${encodeURIComponent(id)}`, 'GET', null, '遅延の様子を見る');
+export const deferredCancel = (conn, id) => relay(conn, `/interactions/${encodeURIComponent(id)}/cancel`, 'POST', {}, '遅延の取り消し');
+
+// 届いた結果から、本文・思考・使用量・エラーを取り出す（伏せ字は元に戻す）
+export function deferredResult(data) {
+  let text = typeof data.output_text === 'string' ? data.output_text : '';
+  let thought = '';
+  for (const step of data.steps || []) {
+    for (const c of step.content || []) {
+      if (c.type !== 'text' || !c.text) continue;
+      if (step.type === 'thought' || c.thought) thought += c.text;
+      else if (!data.output_text) text += c.text;
+    }
+  }
+  const u = data.usage || {};
+  return {
+    status: data.status || '',
+    text: unmaskText(text),
+    thought: unmaskText(thought),
+    usage: { in: u.total_input_tokens || 0, out: u.total_output_tokens || 0, think: u.total_thought_tokens || u.total_reasoning_tokens || 0, cached: u.total_cached_tokens || 0 },
+    error: data.error?.message || (typeof data.error === 'string' ? data.error : ''),
+  };
+}
+
 // Vertex の呼び先。
 // ・リージョンを指定しない：プロジェクトを入れない短い形（キーの持ち主のプロジェクトの既定の場所で動く）
 // ・リージョンを指定する：projects/プロジェクト/locations/リージョン の形。プロジェクトがまだ分からないときは短い形で一度呼び、

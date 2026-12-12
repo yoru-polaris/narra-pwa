@@ -3,6 +3,7 @@ import { streamChat, probeDeferred, setSession, CONN_TYPES, DEFAULT_BASE_URL, GE
 import { initPhone } from './phone.js';
 import { initArt, ART_DEFAULTS } from './art.js';
 import { initSnips, sentences } from './snips.js';
+import { initDeferred } from './deferred.js';
 import { DEFAULT_INSERTS } from './inserts.js';
 import { GUIDE, GUIDE_PROMPTS } from './guide.js';
 
@@ -550,7 +551,7 @@ function messageEl(m, index) {
       h('div', { class: 'thoughtbtns' },
         h('button', { text: m.thoughtJa ? '日本語訳を見る' : '日本語にする', onclick: () => translateThought(m) }),
         h('button', { text: 'コピー', onclick: () => navigator.clipboard.writeText(m.thought).then(() => toast('思考をコピーしました')) }))));
-    bubble.append(h('div', { class: 'body' }, richText(m.text)));
+    bubble.append(m.deferred ? deferred.view(m) : h('div', { class: 'body' }, richText(m.text)));
     if (filesOf(m).length) bubble.append(h('div', { class: 'files' }, filesOf(m).map((f) => f.kind === 'image'
       ? h('img', { src: `data:${f.mime};base64,${f.data}`, alt: f.name })
       : h('span', { class: 'filechip' }, icon('clip'), f.name))));
@@ -612,7 +613,7 @@ function messageEl(m, index) {
 
 function render() {
   $('#chatTitle').textContent = S.chat.title || '新しいチャット';
-  $('#modelChip span').textContent = modelLabel(activeConn());
+  $('#modelChip span').textContent = modelLabel(activeConn()) + (activeConn()?.type === 'vertex' && activeConn().deferred ? '（遅延）' : '');
   // 接続先が複数あるときは、同じ名前のモデルを見分けられるよう接続先の名前も出す
   const several = S.settings.connections.length > 1 && activeConn();
   $('#connTag').hidden = !several;
@@ -1510,6 +1511,7 @@ const continueFrom = (m) => generate(m.id, { extraUser: S.settings.ui.continueTe
 
 async function generate(parentId, opts = {}) {
   if (S.busy) return;
+  if (deferred.isWaiting(S.msgs.get(parentId))) { toast('この返事は遅延ティアで順番待ち中です。届いてから続けてください'); return; }
   // この生成の目印と、止めるための仕組み。チャットを切り替えたあとは、古い生成は画面にもうさわらない
   const run = {};
   const abort = new AbortController();
@@ -1556,6 +1558,11 @@ async function generate(parentId, opts = {}) {
   const chat = S.chat;
   const msgs = S.msgs;   // このチャットのメッセージ（途中でチャットを切り替えても、こちらを直す）
   const prevLeaf = chat.leafId;   // 失敗したら、ここに戻す（再生成の前に見ていた返事を見えなくしないため）
+  // 遅延ティアで送る接続先：その場では待たず、順番待ちにしておいて、できたら受け取る
+  if (conn?.type === 'vertex' && conn.deferred) {
+    await deferred.start({ conn, chat, msgs, m, parentId, prevLeaf, system, messages: messagesFor(''), mine });
+    return;
+  }
   S.msgs.set(m.id, m);
   chat.leafId = m.id;
   S.error = '';
@@ -1697,6 +1704,7 @@ async function generate(parentId, opts = {}) {
 
 async function send() {
   if (S.busy) { S.abort?.abort(); return; }
+  if (deferred.isWaiting(S.msgs.get(S.chat.leafId))) { toast('遅延ティアの返事を待っています。届くまで待つか、返事の「取り消す」を押してください'); return; }
   const input = $('#input');
   const text = input.value.trim();
   const leaf = S.msgs.get(S.chat.leafId);
@@ -2564,7 +2572,13 @@ c.type === 'vertex' && h('div', { class: 'connstatus' },
       h('div', { class: 'hint', text: '新しいモデル（gemini-4-carbon など）は、global にしかないことがあります。「見つからない」エラーが出たら global にしてください。指定しない場合は、プロジェクトの既定の場所で動きます。' }),
       field('リージョン', select(c, 'location', [['', '指定しない（プロジェクトの既定）'], ['global', 'global（おすすめ）'], ['us', 'us（米国）'], ['eu', 'eu（欧州）'], ['asia-northeast1', 'asia-northeast1（東京）'], ['asia-southeast1', 'asia-southeast1（シンガポール）'], ['us-central1', 'us-central1（米国中部）']], saveSettings, again)),
       field('プロジェクト（番号またはID）', bound(c, 'project', () => { c.projectFor = c.project.trim() ? keyTag(c.apiKey) : ''; c.projectSrc = c.project.trim() ? 'manual' : ''; saveSettings(); }, { class: 'projinput', type: 'text', placeholder: '例: 123456789012', autocapitalize: 'off', autocorrect: 'off', inputMode: 'text' }), '空のままでも、最初に呼んだときに自動で入ります。入らないときは、Google Cloud の画面にあるプロジェクト番号を入れてください。')),
-!isDummy && field('混んでいるときの予備のモデル', select(c, 'fallbackModel', [['', '使わない'], ...c.models.map((name) => [name, name])], saveSettings), '自動のやり直しでも「混雑（429）」が続いたとき、このモデルで返事をもらいます。返事の下に、予備で返事したことが表示されます。'),
+c.type === 'vertex' && h('details', { class: 'sub', open: !!c.deferred },
+      h('summary', { text: `遅延で送る（遅延ティア・半額）${c.deferred ? '：オン' : ''}` }),
+      h('div', { class: 'hint', text: 'オンにすると、この接続先の返事は「遅延ティア」で頼みます。料金は半分ですが、その場では返ってこず、順番待ちのあと（数分〜最大24時間）に届きます。届くまでアプリを閉じていても大丈夫です。遅延ティアは API キーでは使えないので、専用の中継（relay/deferred-worker.js）が必要です。対応モデル：gemini-4-argon、gemini-4-carbon、gemini-4-neon、gemini-4-hydrogen、gemini-3.1-pro-preview など。' }),
+      h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!c.deferred, onchange: (e) => { c.deferred = e.target.checked; saveSettings(); again(); render(); } }), '遅延ティアで送る'),
+      field('中継のURL', bound(c, 'deferredUrl', saveSettings, { type: 'text', placeholder: 'https://narra-deferred.〇〇.workers.dev', inputMode: 'url', autocapitalize: 'off', autocorrect: 'off' })),
+      field('合言葉', bound(c, 'deferredToken', saveSettings, { type: 'text', class: 'secret', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: false, placeholder: '中継に入れたものと同じ' }), 'この端末にだけ保存します（書き出しファイルには入りません）。')),
+    !isDummy && field('混んでいるときの予備のモデル', select(c, 'fallbackModel', [['', '使わない'], ...c.models.map((name) => [name, name])], saveSettings), '自動のやり直しでも「混雑（429）」が続いたとき、このモデルで返事をもらいます。返事の下に、予備で返事したことが表示されます。'),
     isGemini && field('安全フィルター', select(c, 'safety', { default: '指定しない（標準）', BLOCK_ONLY_HIGH: '弱め', BLOCK_NONE: 'ブロックしない' }, saveSettings)),
     h('div', { class: 'btnrow' },
       !isActive && h('button', { class: 'primary', text: 'この接続を使う', onclick: () => { S.settings.activeConnId = c.id; saveSettings(); again(); } }),
@@ -2834,7 +2848,7 @@ async function exportData() {
   const messages = liveMessages(allMessages.filter((m) => !deadChats.has(m.chatId)));
   // 設定も入れる（APIキーは入れない）
   const settings = {
-    connections: S.settings.connections.map(({ apiKey, ...rest }) => rest),
+    connections: S.settings.connections.map(({ apiKey, deferredToken, ...rest }) => rest),   // キーと合言葉は入れない
     activeConnId: S.settings.activeConnId, ui: S.settings.ui, summary: S.settings.summary, art: S.settings.art, artHistory: S.settings.artHistory,
     masks: S.settings.masks, masksOn: S.settings.masksOn, cleanUnderscore: S.settings.cleanUnderscore, autoLearnMasks: S.settings.autoLearnMasks, maskKeepHint: S.settings.maskKeepHint,
     showImages: S.settings.showImages, bg: bg instanceof Blob ? await toDataUrl(bg) : null,
@@ -2902,9 +2916,9 @@ async function importData(file) {
     if (insChanged) await saveSettings();
     if (data.settings && confirm('このファイルには設定（接続先・表示・要約など）も入っています。今の設定を、ファイルの設定に置き換えますか？\nAPIキーは入っていないので、今のものがそのまま使われます。\n「キャンセル」なら設定は今のまま、チャットなどだけを読み込みます。')) {
       const st = data.settings;
-      const keys = new Map(S.settings.connections.map((c) => [c.id, c.apiKey]));
+      const keys = new Map(S.settings.connections.map((c) => [c.id, c]));
       if (Array.isArray(st.connections) && st.connections.length) {
-        const fromFile = st.connections.map((c) => ({ ...c, apiKey: keys.get(c.id) || '' }));
+        const fromFile = st.connections.map((c) => ({ ...c, apiKey: keys.get(c.id)?.apiKey || '', deferredToken: keys.get(c.id)?.deferredToken || '' }));
         const localOnly = S.settings.connections.filter((c) => !fromFile.some((f) => f.id === c.id));   // この端末にだけある接続先は残す
         S.settings.connections = [...fromFile, ...localOnly];
       }
@@ -3162,6 +3176,7 @@ async function loadAll() {
   applyUi();
   const hasBg = await applyBg();
   S.hasBg = hasBg;
+  deferred.schedule(2000);   // 待っている遅延ティアの返事があれば、すぐ様子を見に行く
   for (const c of S.settings.connections) {
     c.location ??= '';
     c.fallbackModel ??= '';
@@ -3353,6 +3368,7 @@ async function goToMessage(chat, msgId) {
   $(`#messages .msg[data-id="${msgId}"]`)?.scrollIntoView({ block: 'start' });
   updateBar();
 }
+const deferred = initDeferred({ h, S, db, toast, saveChat, saveSettings, render, scrollBottom, keepReadingPosition });
 const snips = initSnips({ $, h, S, db, show, toast, uid, openEditor, closePanels, goTo: goToMessage, afterInput: () => $('#input').dispatchEvent(new Event('input')) });
 const phone = initPhone({ $, h, icon, ICONS, S, db, streamChat, uid, pathTo, chatChars, heroOf, buildSystem, summaryCut, apiMessage, activeConn, modelLabel, show, closePanels, toast, stamp });
 loadAll().catch(showFatal);
